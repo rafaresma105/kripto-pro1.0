@@ -435,7 +435,7 @@
     // =========================================================================
     const CFG = {
       APP_VERSION: "v3.0",
-      ENGINE_VERSION: "decision-v3.0",
+      ENGINE_VERSION: "decision-v3.1-math",
       REST: "https://api.binance.com/api/v3",
       WS: "wss://stream.binance.com:9443/ws",
       DEFAULT_SYMBOLS: ["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","PEPEUSDT","DOGEUSDT","AVAXUSDT","LINKUSDT","ADAUSDT","SUIUSDT","ARBUSDT"],
@@ -781,19 +781,30 @@
         }
         return out;
       },
-      stoch(cs, kp = 14, dp = 3) {
-        const n = cs.length, k = new Array(n).fill(null), d = new Array(n).fill(null);
+      // Standart Yavaş (Slow) Stochastic (14, 3, 3)
+      // Raw %K = 100 * (Close - LL14) / (HH14 - LL14)
+      // Slow %K = SMA(Raw %K, 3), Slow %D = SMA(Slow %K, 3)
+      stoch(cs, kp = 14, sk = 3, dp = 3) {
+        const n = cs.length, rawK = new Array(n).fill(null), k = new Array(n).fill(null), d = new Array(n).fill(null);
         for (let i = kp - 1; i < n; i++) {
           let hh = -Infinity, ll = Infinity;
-          for (let j = i - kp + 1; j <= i; j++) { if (cs[j].high > hh) hh = cs[j].high; if (cs[j].low < ll) ll = cs[j].low; }
-          k[i] = hh > ll ? ((cs[i].close - ll) / (hh - ll)) * 100 : 50;
+          for (let j = i - kp + 1; j <= i; j++) {
+            if (cs[j].high > hh) hh = cs[j].high;
+            if (cs[j].low < ll) ll = cs[j].low;
+          }
+          rawK[i] = hh > ll ? clamp(((cs[i].close - ll) / (hh - ll)) * 100, 0, 100) : 50;
         }
-        for (let i = kp - 1 + dp - 1; i < n; i++) {
+        for (let i = kp - 1 + sk - 1; i < n; i++) {
+          let s = 0, ok = true;
+          for (let j = i - sk + 1; j <= i; j++) { if (rawK[j] === null) ok = false; else s += rawK[j]; }
+          if (ok) k[i] = s / sk;
+        }
+        for (let i = kp - 1 + sk - 1 + dp - 1; i < n; i++) {
           let s = 0, ok = true;
           for (let j = i - dp + 1; j <= i; j++) { if (k[j] === null) ok = false; else s += k[j]; }
           if (ok) d[i] = s / dp;
         }
-        return { k, d };
+        return { rawK, k, d };
       },
       obv(cs) {
         const n = cs.length, out = new Array(n).fill(0);
@@ -835,7 +846,8 @@
           if (Number.isFinite(tp) && c.volume > 0) { cpv += tp * c.volume; cv += c.volume; }
           out[i] = cv > 0 ? cpv / cv : null;
         }
-        return { values: out, mode, isApproximate: true };
+        const hasZeroVolume = out.some((v) => v === null);
+        return { values: out, mode, isApproximate: true, hasZeroVolume };
       },
       volumeRatioPrevAt(cs, idx, p = 20) {
         if (idx < p) return { lastVol: idx >= 0 ? cs[idx].volume : null, prevAvg: null, ratio: null, lastQuoteVol: idx >= 0 ? cs[idx].quoteVolume : null };
@@ -903,10 +915,30 @@
             if (type === "SUPPLY" && closed[j].close > high) everBroken = true;
             if (type === "DEMAND" && closed[j].close < low) everBroken = true;
           }
+          // ATR-normalize mesafe, yaş, tepki gücü ve temas hacmi teyidi
+          const ageBars = (n - 1) - p.idx;
+          const distAtr = curAtr > 0 ? Math.abs(p.price - lastClose) / curAtr : null;
+          let maxReactionPct = 0, volSum = 0, volCount = 0;
+          for (let j = p.confirmedAt + 1; j < n; j++) {
+            const hit = closed[j].low <= high && closed[j].high >= low;
+            if (hit) {
+              const vr = Ind.volumeRatioPrevAt(closed, j, 20);
+              if (vr.ratio !== null) { volSum += vr.ratio; volCount++; }
+              const nextBar = closed[Math.min(n - 1, j + 2)];
+              if (nextBar) {
+                const react = type === "DEMAND"
+                  ? ((nextBar.high - p.price) / p.price) * 100
+                  : ((p.price - nextBar.low) / p.price) * 100;
+                if (react > maxReactionPct) maxReactionPct = react;
+              }
+            }
+          }
           list.push({
             type, low, high, mid: p.price,
             formedAt: p.time, confirmedAtTime: closed[p.confirmedAt]?.openTime || p.time,
-            touches, lastTouchTime,
+            touches, lastTouchTime, ageBars, distAtr,
+            reactionPct: maxReactionPct > 0 ? maxReactionPct : 0,
+            avgTestVolRatio: volCount > 0 ? volSum / volCount : null,
             status: everBroken ? "KIRILDI" : (touches >= 1 ? "TEST_EDİLDİ" : "DOĞRULANDI"),
             distPct: ((p.price - lastClose) / lastClose) * 100,
           });
@@ -928,11 +960,48 @@
       return {
         cl, sma20: Ind.sma(cl, 20), e20: Ind.ema(cl, 20), e50: Ind.ema(cl, 50), e100: Ind.ema(cl, 100), e200: Ind.ema(cl, 200),
         rsi: Ind.rsi(cl, 14), macd: Ind.macd(cl, 12, 26, 9), atr,
-        adx: Ind.adx(closed, 14), bb: Ind.bb(cl, 20, 2), vwap: vwapObj.values, vwapMode: vwapObj.mode,
+        adx: Ind.adx(closed, 14), bb: Ind.bb(cl, 20, 2),
+        vwap: vwapObj.values, vwapMode: vwapObj.mode, vwapHasZeroVolume: vwapObj.hasZeroVolume,
         volPrev: Ind.volumeRatioPrevAt(closed, i, 20),
-        mfi14: Ind.mfi(closed, 14), stoch: Ind.stoch(closed, 14, 3), obv: Ind.obv(closed), st: Ind.supertrend(closed, 10, 3),
+        mfi14: Ind.mfi(closed, 14), stoch: Ind.stoch(closed, 14, 3, 3), obv: Ind.obv(closed), st: Ind.supertrend(closed, 10, 3),
         structure: analyzeStructureAt(closed, atr, i),
       };
+    }
+
+    // Gerekçesiz sabit eşik yerine varlığın kendi tarihsel yüzdelik sırasıyla (100 mum) volatilite sınıflaması
+    function classifyVolatility(atrArr, closeArr, bbWidthArr, i, win = 100) {
+      const curAtr = atrArr[i], curClose = closeArr[i];
+      if (curAtr === null || !curClose || curClose <= 0) {
+        return { label: "Veri yetersiz", percentile: null, bbPercentile: null, method: "ATR% 100 mum yüzdelik sırası" };
+      }
+      const curPct = (curAtr / curClose) * 100;
+      const samples = [];
+      const bbSamples = [];
+      const start = Math.max(0, i - win + 1);
+      for (let j = start; j <= i; j++) {
+        if (atrArr[j] !== null && closeArr[j] > 0) samples.push((atrArr[j] / closeArr[j]) * 100);
+        if (bbWidthArr && bbWidthArr[j] !== null) bbSamples.push(bbWidthArr[j]);
+      }
+      if (samples.length < 20) {
+        return { label: "Veri yetersiz", percentile: null, bbPercentile: null, method: `Yetersiz pencere (${samples.length}/20 mum)` };
+      }
+      const lessOrEq = samples.filter((v) => v <= curPct).length;
+      const percentile = Math.round((lessOrEq / samples.length) * 100);
+      let bbPercentile = null;
+      if (bbWidthArr && bbWidthArr[i] !== null && bbSamples.length >= 20) {
+        bbPercentile = Math.round((bbSamples.filter((v) => v <= bbWidthArr[i]).length / bbSamples.length) * 100);
+      }
+      const label = percentile < 33 ? "Düşük volatilite" : percentile <= 67 ? "Orta volatilite" : "Yüksek volatilite";
+      return {
+        label, percentile, bbPercentile, sampleCount: samples.length,
+        method: `Son ${samples.length} mumluk ATR% dağılımında %${percentile}. yüzdelik (<33 Düşük, 33–67 Orta, >67 Yüksek)`,
+      };
+    }
+
+    function computeInputSignature(sym, tf, closed) {
+      if (!closed || !closed.length) return "empty";
+      const last = closed[closed.length - 1];
+      return `${sym}|${tf}|n=${closed.length}|ct=${last.closeTime}|c=${last.close}`;
     }
 
     function trendOf(b, i) {
@@ -956,21 +1025,26 @@
       const st = extras.structure || analyzeStructureAt(closed, bundle.atr, i);
       const obvSlopePct = i >= 10 && bundle.obv[i - 10] !== 0
         ? ((bundle.obv[i] - bundle.obv[i - 10]) / Math.abs(bundle.obv[i - 10])) * 100 : null;
+      const volInfo = classifyVolatility(bundle.atr, bundle.cl, bundle.bb.widthPct, i, 100);
       return {
         symbol,
         interval,
         barCount: i + 1,
         openTime: closed[i].openTime,
         closeTime: closed[i].closeTime,
+        signature: computeInputSignature(symbol, interval, closed.slice(0, i + 1)),
         closedClose,
         lastCandleChgPct: prevClose ? ((closedClose - prevClose) / prevClose) * 100 : null,
         trend: trendOf(bundle, i),
         structure: st,
+        volatility: volInfo,
         mtf: extras.mtf || null,
         conflict: Boolean(extras.conflict),
         upTfs: extras.upTfs || [],
         dnTfs: extras.dnTfs || [],
         btcTrend: extras.btcTrend || null,
+        btcMomentum: extras.btcMomentum || null,
+        btcAtrPct: extras.btcAtrPct ?? null,
         btcCorr: extras.btcCorr || null,
         freshnessStale: Boolean(extras.freshnessStale),
         metrics: {
@@ -981,6 +1055,7 @@
           ema200: bundle.e200[i],
           ema20Slope: emaSlope(bundle.e20, i, 5),
           ema50Slope: emaSlope(bundle.e50, i, 5),
+          ema200Slope: emaSlope(bundle.e200, i, 10),
           rsi14: bundle.rsi[i],
           macdLine: bundle.macd.line[i],
           macdSig: bundle.macd.sig[i],
@@ -997,6 +1072,7 @@
           bbWidthPrev: i >= 10 ? bundle.bb.widthPct[i - 10] : null,
           vwap: bundle.vwap[i],
           vwapMode: bundle.vwapMode,
+          vwapHasZeroVolume: Boolean(bundle.vwapHasZeroVolume),
           volLast: vr.lastVol,
           volPrevAvg: vr.prevAvg,
           volRatio: vr.ratio,
@@ -1158,8 +1234,8 @@
           if (snap.closedClose > m.vwap) vwapScore = 5;
           else if (snap.closedClose < m.vwap) vwapScore = -5;
         }
-        if (m.atrPct !== null && m.atrPct >= 3.5) {
-          conflicting.push(`Yüksek volatilite (ATR %${m.atrPct.toFixed(2)}); ani savrulma riski yüksek.`);
+        if (snap.volatility && snap.volatility.label === "Yüksek volatilite") {
+          conflicting.push(`Yüksek volatilite (${snap.volatility.method}); ani savrulma riski yüksek.`);
         }
         if (m.bbWidthPct !== null && m.bbWidthPrev !== null && m.bbWidthPct > m.bbWidthPrev * 1.35) {
           invalidation.push(`Bollinger genişliği sert açılıyor (%${m.bbWidthPct.toFixed(2)}); volatilite kaynaklı sahte kırılımlara dikkat.`);
@@ -1434,63 +1510,74 @@
         const trades = [];
         const equityCurve = [];
         const drawdownCurve = [];
-        let curLossStreak = 0, maxLossStreak = 0;
+        let curLossStreak = 0, maxLossStreak = 0, ambiguousHits = 0;
 
         for (let i = 200; i < closed.length; i++) {
           const bar = closed[i];
+          const inRange = bar.openTime >= startMs && bar.openTime <= endMs;
 
-          // 1) Önceki mumda verilen karar bu mumun AÇILIŞINDA (kayma dahil) işleme dönüşür
+          // 1) Önceki mumda verilen karar yalnızca tarih aralığı içindeyse bu mumun AÇILIŞINDA işleme dönüşür
           if (pendingEntry && !openTrade) {
-            const dir = pendingEntry.dir;
-            const rawOpen = bar.open;
-            const entryPrice = dir === "LONG" ? rawOpen * (1 + slipRate) : rawOpen * (1 - slipRate);
-            const stopDist = pendingEntry.stopDist;
-            const stopPrice = dir === "LONG" ? entryPrice - stopDist : entryPrice + stopDist;
-            const tpPrice = dir === "LONG" ? entryPrice + stopDist * tpRMult : entryPrice - stopDist * tpRMult;
-            const plannedRisk = balance * (riskPct / 100);
-            const stopDistPct = stopDist / entryPrice;
-            const effRate = stopDistPct + 2 * (feeRate + slipRate);
-            const notional = Math.min(balance, plannedRisk / effRate);
-            const qty = notional / entryPrice;
-            const entryFee = notional * feeRate;
-            balance -= entryFee;
-            openTrade = {
-              dir, entryTime: bar.openTime, entryBar: i, entryPrice, stopPrice, tpPrice,
-              notional, qty, entryFee, riskUSDT: plannedRisk,
-              reason: pendingEntry.reason, qualityScore: pendingEntry.qualityScore, netScore: pendingEntry.netScore,
-            };
-            pendingEntry = null;
+            if (!inRange) { pendingEntry = null; }
+            else {
+              const dir = pendingEntry.dir;
+              const rawOpen = bar.open;
+              const entryPrice = dir === "LONG" ? rawOpen * (1 + slipRate) : rawOpen * (1 - slipRate);
+              const stopDist = pendingEntry.stopDist;
+              const stopPrice = dir === "LONG" ? entryPrice - stopDist : entryPrice + stopDist;
+              const tpPrice = dir === "LONG" ? entryPrice + stopDist * tpRMult : entryPrice - stopDist * tpRMult;
+              const plannedRisk = balance * (riskPct / 100);
+              const stopDistPct = stopDist / entryPrice;
+              const effRate = stopDistPct + 2 * (feeRate + slipRate);
+              const notional = Math.min(balance, plannedRisk / effRate);
+              const effectiveRiskUSDT = notional * effRate;
+              const qty = notional / entryPrice;
+              const entryFee = notional * feeRate;
+              const entrySlipCost = notional * slipRate;
+              balance -= entryFee;
+              openTrade = {
+                dir, entryTime: bar.openTime, entryBar: i, entryPrice, stopPrice, tpPrice,
+                notional, qty, entryFee, entrySlipCost, riskUSDT: effectiveRiskUSDT,
+                reason: pendingEntry.reason, qualityScore: pendingEntry.qualityScore, netScore: pendingEntry.netScore,
+              };
+              pendingEntry = null;
+            }
           }
 
           // 2) Açık işlem çıkış kontrolü (aynı mumda SL ve TP ikisi de görülürse SL önce kabul edilir — ihtiyatlı varsayım)
           if (openTrade && i >= openTrade.entryBar) {
-            let exitPrice = null, exitReason = null;
+            let exitPrice = null, exitReason = null, rawExitTarget = null;
             if (openTrade.dir === "LONG") {
               const hitSL = bar.low <= openTrade.stopPrice;
               const hitTP = bar.high >= openTrade.tpPrice;
-              if (hitSL && hitTP) { exitPrice = openTrade.stopPrice * (1 - slipRate); exitReason = "SL (Aynı mum - ihtiyatlı)"; }
-              else if (hitSL) { exitPrice = openTrade.stopPrice * (1 - slipRate); exitReason = "STOP_LOSS"; }
-              else if (hitTP) { exitPrice = openTrade.tpPrice * (1 - slipRate); exitReason = "TAKE_PROFIT"; }
+              if (hitSL && hitTP) { rawExitTarget = openTrade.stopPrice; exitPrice = rawExitTarget * (1 - slipRate); exitReason = "SL (Aynı mum - ihtiyatlı)"; ambiguousHits++; }
+              else if (hitSL) { rawExitTarget = openTrade.stopPrice; exitPrice = rawExitTarget * (1 - slipRate); exitReason = "STOP_LOSS"; }
+              else if (hitTP) { rawExitTarget = openTrade.tpPrice; exitPrice = rawExitTarget * (1 - slipRate); exitReason = "TAKE_PROFIT"; }
             } else {
               const hitSL = bar.high >= openTrade.stopPrice;
               const hitTP = bar.low <= openTrade.tpPrice;
-              if (hitSL && hitTP) { exitPrice = openTrade.stopPrice * (1 + slipRate); exitReason = "SL (Aynı mum - ihtiyatlı)"; }
-              else if (hitSL) { exitPrice = openTrade.stopPrice * (1 + slipRate); exitReason = "STOP_LOSS"; }
-              else if (hitTP) { exitPrice = openTrade.tpPrice * (1 + slipRate); exitReason = "TAKE_PROFIT"; }
+              if (hitSL && hitTP) { rawExitTarget = openTrade.stopPrice; exitPrice = rawExitTarget * (1 + slipRate); exitReason = "SL (Aynı mum - ihtiyatlı)"; ambiguousHits++; }
+              else if (hitSL) { rawExitTarget = openTrade.stopPrice; exitPrice = rawExitTarget * (1 + slipRate); exitReason = "STOP_LOSS"; }
+              else if (hitTP) { rawExitTarget = openTrade.tpPrice; exitPrice = rawExitTarget * (1 + slipRate); exitReason = "TAKE_PROFIT"; }
             }
             if (exitPrice !== null) {
               const grossPnl = openTrade.dir === "LONG"
                 ? (exitPrice - openTrade.entryPrice) * openTrade.qty
                 : (openTrade.entryPrice - exitPrice) * openTrade.qty;
               const exitFee = openTrade.qty * exitPrice * feeRate;
-              const totalCost = openTrade.entryFee + exitFee;
-              const netPnl = grossPnl - exitFee; // entryFee açılışta balance'tan düşülmüştü
-              const tradeNetPnl = grossPnl - totalCost;
-              balance += netPnl;
+              const exitSlipCost = openTrade.qty * rawExitTarget * slipRate;
+              const totalFees = openTrade.entryFee + exitFee;
+              const totalSlip = openTrade.entrySlipCost + exitSlipCost;
+              const totalCost = totalFees + totalSlip;
+              const balanceDelta = grossPnl - exitFee; // entryFee açılışta balance'tan düşülmüştü
+              const tradeNetPnl = grossPnl - totalFees; // kayma zaten entryPrice ve exitPrice içinde!
+              balance += balanceDelta;
               const rMult = openTrade.riskUSDT > 0 ? tradeNetPnl / openTrade.riskUSDT : 0;
+              const durationMs = Math.max(0, bar.closeTime - openTrade.entryTime);
               trades.push({
                 ...openTrade, exitTime: bar.closeTime, exitPrice, exitReason,
-                exitFee, totalCost, netPnl: tradeNetPnl, rMult, status: "KAPANDI"
+                exitFee, totalFees, totalSlip, totalCost, durationMs,
+                netPnl: tradeNetPnl, rMult, status: "KAPANDI"
               });
               if (tradeNetPnl < 0) { curLossStreak++; if (curLossStreak > maxLossStreak) maxLossStreak = curLossStreak; }
               else curLossStreak = 0;
@@ -1499,7 +1586,6 @@
           }
 
           // 3) Tarih aralığı içindeyse mum kapanışında aynı DecisionEngine ile karar üret
-          const inRange = bar.openTime >= startMs && bar.openTime <= endMs;
           if (inRange && !openTrade && !pendingEntry && i < closed.length - 1) {
             const snap = buildSnapshotAt(symbol, interval, closed, bundle, i);
             const dec = DecisionEngine.evaluate(snap, { ignoreStale: true });
@@ -1530,28 +1616,59 @@
           }
         }
 
-        // Test sonunda açık işlem varsa son kapanıştan mark-to-market raporla
-        let openAtEnd = null;
+        // Test sonunda açık işlem varsa gerçekleşmemiş sonuç olarak ayrıca raporla
+        let openAtEnd = null, unrealizedPnl = 0;
         if (openTrade) {
           const last = closed[closed.length - 1];
           const unreal = openTrade.dir === "LONG"
             ? (last.close - openTrade.entryPrice) * openTrade.qty
             : (openTrade.entryPrice - last.close) * openTrade.qty;
-          openAtEnd = { ...openTrade, exitTime: last.closeTime, exitPrice: last.close, exitReason: "TEST_SONU_AÇIK", netPnl: unreal - openTrade.entryFee, totalCost: openTrade.entryFee, status: "AÇIK" };
+          unrealizedPnl = unreal - openTrade.entryFee;
+          openAtEnd = { ...openTrade, exitTime: last.closeTime, exitPrice: last.close, exitReason: "TEST_SONU_AÇIK", netPnl: unrealizedPnl, totalCost: openTrade.entryFee, status: "AÇIK" };
         }
 
         const wins = trades.filter((t) => t.netPnl > 0);
         const losses = trades.filter((t) => t.netPnl <= 0);
         const sumWin = wins.reduce((s, t) => s + t.netPnl, 0);
         const sumLoss = Math.abs(losses.reduce((s, t) => s + t.netPnl, 0));
-        const netProfit = trades.reduce((s, t) => s + t.netPnl, 0);
-        const totalCosts = trades.reduce((s, t) => s + t.totalCost, 0);
+        const netProfit = trades.reduce((s, t) => s + t.netPnl, 0); // realizedPnl
+        const totalFees = trades.reduce((s, t) => s + t.totalFees, 0);
+        const totalSlippage = trades.reduce((s, t) => s + t.totalSlip, 0);
+        const totalCosts = totalFees + totalSlippage;
         const winRate = trades.length ? (wins.length / trades.length) * 100 : 0;
         const profitFactor = sumLoss > 0 ? sumWin / sumLoss : (sumWin > 0 ? Infinity : 0);
         const avgWin = wins.length ? sumWin / wins.length : 0;
         const avgLoss = losses.length ? sumLoss / losses.length : 0;
         const expectancy = trades.length ? netProfit / trades.length : 0;
         const avgRR = trades.length ? trades.reduce((s, t) => s + t.rMult, 0) / trades.length : 0;
+        const avgDurationMs = trades.length ? trades.reduce((s, t) => s + t.durationMs, 0) / trades.length : 0;
+
+        // Yıllıklandırılmış Sharpe Oranı (equity bar getirilerinden, sıfır varyansa karşı korumalı)
+        let sharpeRatio = null;
+        if (equityCurve.length >= 10) {
+          const rets = [];
+          for (let j = 1; j < equityCurve.length; j++) {
+            const p0 = equityCurve[j - 1].value;
+            if (p0 > 0) rets.push((equityCurve[j].value - p0) / p0);
+          }
+          if (rets.length >= 5) {
+            const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+            const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
+            const sd = Math.sqrt(variance);
+            const barsPerYear = (365 * 86400000) / (CFG.TF_MS[interval] || 3600000);
+            sharpeRatio = sd > 1e-12 ? (mean / sd) * Math.sqrt(barsPerYear) : 0;
+          }
+        }
+
+        // Eğitim / Test (70% In-Sample / 30% Out-of-Sample) ayrımı
+        const splitIdx = Math.floor(trades.length * 0.7);
+        const summarizeSub = (arr) => {
+          const w = arr.filter((x) => x.netPnl > 0).length;
+          const np = arr.reduce((s, x) => s + x.netPnl, 0);
+          return { count: arr.length, winRate: arr.length ? (w / arr.length) * 100 : 0, netProfit: np };
+        };
+        const inSample = summarizeSub(trades.slice(0, splitIdx));
+        const outSample = summarizeSub(trades.slice(splitIdx));
 
         return {
           ok: true,
@@ -1561,11 +1678,13 @@
           totalTrades: trades.length,
           winCount: wins.length,
           lossCount: losses.length,
-          winRate, netProfit,
+          winRate, netProfit, realizedPnl: netProfit, unrealizedPnl,
           netReturnPct: (netProfit / initialBalance) * 100,
           profitFactor, maxDrawdownPct, avgWin, avgLoss, expectancy, avgRR,
-          avgCostPerTrade: trades.length ? totalCosts / trades.length : 0,
-          totalCosts, maxLossStreak,
+          sharpeRatio, avgDurationMs, ambiguousHits,
+          totalFees, totalSlippage,
+          avgCostPerTrade: trades.length ? totalFees / trades.length : 0,
+          totalCosts, maxLossStreak, inSample, outSample,
           trades, openAtEnd, equityCurve, drawdownCurve,
         };
       }
@@ -1821,6 +1940,43 @@
       }
     }
 
+    // 1000 mum sınırını aşan tarih aralıkları için geriye doğru sayfalı (endTime) veri çekici
+    async function getKlinesPaginated(sym, tf, startMs = 0, endMs = getServerNow(), maxBars = 2500, signal = null) {
+      if (state.demoMode) {
+        const count = Math.min(maxBars, 1200);
+        return { ok: true, source: "DEMO", ...sanitizeKlines(makeDemo(sym, tf, count), tf) };
+      }
+      if (state.validSymbols && !state.validSymbols.has(sym)) {
+        return { ok: false, source: "ERROR", error: `${sym} Binance Spot listesinde bulunamadı.` };
+      }
+      const step = CFG.TF_MS[tf] || 3600000;
+      let cursorEnd = Number.isFinite(endMs) && endMs > 0 ? Math.min(endMs, getServerNow()) : getServerNow();
+      const collected = [];
+      let pages = 0;
+      while (collected.length < maxBars && pages < 5) {
+        if (signal && signal.aborted) return { ok: false, source: "ERROR", error: "İstek iptal edildi." };
+        const need = Math.min(1000, maxBars - collected.length);
+        const url = `${CFG.REST}/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=${need}&endTime=${Math.floor(cursorEnd)}`;
+        try {
+          const raw = await fetchJson(url, 8000, signal);
+          if (!Array.isArray(raw) || !raw.length) break;
+          collected.unshift(...raw);
+          const firstOpen = Number(raw[0][0]);
+          if (startMs > 0 && firstOpen <= startMs - 220 * step) break;
+          if (raw.length < need) break;
+          cursorEnd = firstOpen - 1;
+          pages++;
+          if (pages < 5) await new Promise((r) => setTimeout(r, 120));
+        } catch (e) {
+          if (collected.length >= 230) break;
+          return { ok: false, source: "ERROR", error: `Sayfalı veri hatası: ${e.message}` };
+        }
+      }
+      const san = sanitizeKlines(collected, tf);
+      if (!san.closed.length) return { ok: false, source: "ERROR", error: "Geçerli kapanmış mum bulunamadı." };
+      return { ok: true, source: "LIVE", ...san };
+    }
+
     async function getTicker24h(sym, signal = null) {
       if (state.demoMode) return state.ticker24Map.get(sym) || null;
       const cKey = `t24:${sym}`;
@@ -1892,22 +2048,32 @@
         ? { value: 1, count: closed.length, tf, reason: null }
         : (btc && btc.ok ? alignCorrContiguous(closed, btc.closed, tf) : { value: null, count: 0, tf, reason: "BTC verisi alınamadı." });
 
-      let btcTrend = null;
-      if (sym === "BTCUSDT") btcTrend = trendOf(b, i);
-      else if (btc && btc.ok && btc.closed.length >= 200) {
+      let btcTrend = null, btcMomentum = null, btcAtrPct = null;
+      if (sym === "BTCUSDT") {
+        btcTrend = trendOf(b, i);
+        btcMomentum = b.rsi[i] !== null ? (b.rsi[i] >= 55 ? "Pozitif" : b.rsi[i] <= 45 ? "Negatif" : "Nötr") : null;
+        btcAtrPct = b.atr[i] !== null ? (b.atr[i] / closedClose) * 100 : null;
+      } else if (btc && btc.ok && btc.closed.length >= 200) {
         const bb = computeBundle(btc.closed, tf);
-        btcTrend = trendOf(bb, btc.closed.length - 1);
+        const bi = btc.closed.length - 1;
+        btcTrend = trendOf(bb, bi);
+        btcMomentum = bb.rsi[bi] !== null ? (bb.rsi[bi] >= 55 ? "Pozitif" : bb.rsi[bi] <= 45 ? "Negatif" : "Nötr") : null;
+        btcAtrPct = bb.atr[bi] !== null ? (bb.atr[bi] / btc.closed[bi].close) * 100 : null;
       }
 
+      const refCutoffMs = closed[i].closeTime;
       const mtf = {};
       mtfList.forEach((k, idx) => {
         const res = mtfResults[idx];
-        const arr = k === tf ? closed : (res && res.ok ? res.closed : null);
-        if (!arr || arr.length < 200) mtf[k] = { trend: "EKSİK", rsi: null, adx: null, bars: arr ? arr.length : 0 };
-        else {
+        const rawArr = k === tf ? closed : (res && res.ok ? res.closed : null);
+        // Nedensel MTF eşleştirme: üst zaman diliminde yalnızca refCutoffMs anına kadar kapanmış mumları kullan!
+        const arr = rawArr ? rawArr.filter((c) => c.closeTime <= refCutoffMs) : null;
+        if (!arr || arr.length < 200) {
+          mtf[k] = { trend: "EKSİK", rsi: null, macdHist: null, adx: null, bars: arr ? arr.length : 0 };
+        } else {
           const mb = k === tf ? b : computeBundle(arr, k);
           const mi = arr.length - 1;
-          mtf[k] = { trend: trendOf(mb, mi), rsi: mb.rsi[mi], adx: mb.adx.adx[mi], bars: arr.length };
+          mtf[k] = { trend: trendOf(mb, mi), rsi: mb.rsi[mi], macdHist: mb.macd.hist[mi], adx: mb.adx.adx[mi], bars: arr.length };
         }
       });
 
@@ -1922,7 +2088,7 @@
       const wsLive = state.wsStatus === "CANLI" && state.wsSymbol === sym && state.wsInterval === tf;
       const freshness = evaluateFreshness(closed, tf, getServerNow(), state.lastWsMsgByKey.get(key) || null, wsLive);
       const snap = buildSnapshotAt(sym, tf, closed, b, i, {
-        structure: b.structure, mtf, conflict, upTfs, dnTfs, btcTrend, btcCorr, freshnessStale: freshness.stale
+        structure: b.structure, mtf, conflict, upTfs, dnTfs, btcTrend, btcMomentum, btcAtrPct, btcCorr, freshnessStale: freshness.stale
       });
       const decision = DecisionEngine.evaluate(snap);
 
@@ -1931,7 +2097,7 @@
         closed, live: main.live, bundle: b,
         livePrice, closedClose, lastCandleChgPct: snap.lastCandleChgPct,
         chg24, quoteVol24, trades24, bid, ask, spread, spreadPct,
-        btcCorr, btcTrend, mtf, conflict, upTfs, dnTfs, regime, trend: tr,
+        btcCorr, btcTrend, btcMomentum, btcAtrPct, volatility: snap.volatility, signature: snap.signature, mtf, conflict, upTfs, dnTfs, regime, trend: tr,
         structure: b.structure,
         sup: b.structure.activeSup ? b.structure.activeSup.mid : null,
         res: b.structure.activeRes ? b.structure.activeRes.mid : null,
@@ -2093,8 +2259,8 @@
           ? `Zaman dilimleri çelişiyor: ${a.upTfs.join(", ")} yukarı, ${a.dnTfs.join(", ")} aşağı eğilimli.`
           : (a.upTfs.length >= 2 && !a.dnTfs.length ? `${a.upTfs.join(", ")} dilimlerinde yukarı uyum mevcut.` : a.dnTfs.length >= 2 && !a.upTfs.length ? `${a.dnTfs.join(", ")} dilimlerinde aşağı uyum mevcut.` : "Zaman dilimlerinde güçlü ortak yön yok.");
         const btcText = sym === "BTCUSDT"
-          ? `BTCUSDT piyasanın referans varlığıdır (${a.interval} trend: ${a.trend}).`
-          : (a.btcCorr?.value !== null ? `BTC ${a.interval} trendi: ${a.btcTrend || "eksik"}. BTC ile ${a.btcCorr.count} ardışık mum korelasyonu: ${a.btcCorr.value.toFixed(2)}.` : "BTC korelasyonu hesaplanamadı.");
+          ? `BTCUSDT piyasanın referans varlığıdır (${a.interval} trend: ${a.trend}, momentum: ${a.btcMomentum || "-"}, ATR%: ${a.btcAtrPct!=null?a.btcAtrPct.toFixed(2)+"%":"-"}).`
+          : (a.btcCorr?.value !== null ? `BTC ${a.interval} trendi: ${a.btcTrend || "eksik"}, momentum: ${a.btcMomentum || "-"}. ${a.btcCorr.count} ardışık mum üzerinden korelasyon: ${a.btcCorr.value.toFixed(2)} (korelasyon nedensellik anlamına gelmez).` : "BTC verisi alınamadığı için korelasyon ve piyasa geneli karşılaştırması yapılmadı.");
 
         if (a.spreadPct !== null && a.spreadPct > 0.25) uncertainties.push(`Geniş spread (%${a.spreadPct.toFixed(3)}): düşük likidite riski.`);
         if (a.freshness.stale) uncertainties.push(a.freshness.reason);
@@ -2528,7 +2694,7 @@
       const chgTxt = a.chg24 !== null ? `${a.chg24 >= 0 ? "+" : ""}${a.chg24.toFixed(2)}% (24s)` : "24s veri yok";
       const chgCls = a.chg24 === null ? "neutral" : a.chg24 >= 0 ? "up" : "down";
       const ovKeys = [["sma20","SMA20"],["ema20","EMA20"],["ema50","EMA50"],["ema100","EMA100"],["ema200","EMA200"],["vwap","VWAP"],["bb","Bollinger"],["st","Supertrend"],["zones","Bölgeler"],["sr","S/R"],["volume","Hacim"],["rsi","RSI"],["macd","MACD"],["adx","ADX"]];
-      const mtfHtml = Object.entries(a.mtf).map(([tf, v]) => `<tr><td class="mono strong">${tf}${tf===a.interval?" *":""}</td><td>${trendBadge(v.trend)}</td><td class="mono">${v.rsi!==null?v.rsi.toFixed(1):"-"}</td><td class="mono">${v.adx!==null?v.adx.toFixed(1):"-"}</td></tr>`).join("");
+      const mtfHtml = Object.entries(a.mtf).map(([tf, v]) => `<tr><td class="mono strong">${tf}${tf===a.interval?" *":""}</td><td>${trendBadge(v.trend)}</td><td class="mono">${v.rsi!==null?v.rsi.toFixed(1):"-"}</td><td class="mono ${v.macdHist>0?"up":v.macdHist<0?"down":"muted"}">${v.macdHist!==null?(v.macdHist>0?"+":"-"):"-"}</td><td class="mono">${v.adx!==null?v.adx.toFixed(1):"-"}</td></tr>`).join("");
       const showReport = state.currentReport && state.currentReport.symbol === a.symbol && state.currentReport.interval === a.interval;
       const watched = isInWatchlist(a.symbol);
 
@@ -2571,7 +2737,7 @@
           <div style="display:flex;flex-direction:column;gap:11px;">
             <div class="panel" style="margin-bottom:0;">
               <div class="panel-hd"><span>Çoklu Zaman Dilimi</span>${a.conflict?'<span class="badge warn">ÇELİŞKİ</span>':""}</div>
-              <div class="table-wrap"><table><thead><tr><th>TF</th><th>Trend</th><th>RSI</th><th>ADX</th></tr></thead><tbody>${mtfHtml}</tbody></table></div>
+              <div class="table-wrap"><table><thead><tr><th>TF</th><th>Trend</th><th>RSI</th><th>MACD</th><th>ADX</th></tr></thead><tbody>${mtfHtml}</tbody></table></div>
             </div>
             <div class="panel" style="margin-bottom:0;">
               <div class="panel-hd">Özet İndikatörler & Likidite</div>
@@ -2581,6 +2747,8 @@
                 <div class="kv"><span class="muted">Hacim Oranı / 24s</span><span class="mono">${m.volRatio!==null?m.volRatio.toFixed(2)+"x":"-"} / ${fmtVol(a.quoteVol24)}</span></div>
                 <div class="kv"><span class="muted">Destek / Direnç</span><span class="mono">${fmtPrice(a.sup,a.symbol)} / ${fmtPrice(a.res,a.symbol)}</span></div>
                 <div class="kv"><span class="muted">ATR% / BB W%</span><span class="mono">${m.atrPct!==null?m.atrPct.toFixed(2)+"%":"-"} / ${m.bbWidthPct!==null?m.bbWidthPct.toFixed(2)+"%":"-"}</span></div>
+                <div class="kv"><span class="muted">Volatilite Sınıfı</span><span>${esc(a.volatility?.label || "-")} ${a.volatility?.percentile!=null?`(%${a.volatility.percentile})`:""}</span></div>
+                <div class="kv"><span class="muted">BTC Durumu</span><span>${esc(a.btcTrend || "-")} · Mom: ${esc(a.btcMomentum || "-")}</span></div>
                 <div class="kv"><span class="muted">Spread / Bid-Ask</span><span class="mono">${a.spreadPct!==null?"%"+a.spreadPct.toFixed(3):"-"}</span></div>
                 <div class="kv"><span class="muted">BTC Korelasyon</span><span class="mono">${a.btcCorr?.value!==null?`${a.btcCorr.value.toFixed(2)} (n=${a.btcCorr.count})`:"-"}</span></div>
               </div>
@@ -2994,7 +3162,9 @@
         bf.stopAtrMult = Number(document.getElementById("btSlAtr").value) || 1.5;
         bf.tpRMult = Number(document.getElementById("btTpR").value) || 2.0;
         state.btBusy = true; renderBacktest();
-        const kRes = await getKlines(bf.symbol, bf.interval, 1000, null, true);
+        const startMs = bf.startDate ? Date.parse(bf.startDate + "T00:00:00Z") : 0;
+        const endMs = bf.endDate ? Date.parse(bf.endDate + "T23:59:59Z") : getServerNow();
+        const kRes = await getKlinesPaginated(bf.symbol, bf.interval, startMs, endMs, 2500, null);
         state.btResult = kRes.ok ? BacktestEngine.run(kRes.closed, bf) : { ok: false, error: kRes.error };
         state.btBusy = false;
         renderBacktest();
@@ -3018,8 +3188,11 @@
           <div class="kpi-card"><div class="kpi-label">Maks. Drawdown</div><div class="kpi-val mono down">%${r.maxDrawdownPct.toFixed(2)}</div><div class="kpi-sub">Zirveden dip düşüş</div></div>
           <div class="kpi-card"><div class="kpi-label">Beklenen Getiri</div><div class="kpi-val mono">${fmtNum(r.expectancy)} USDT</div><div class="kpi-sub">Ort. R/R: ${r.avgRR.toFixed(2)}</div></div>
           <div class="kpi-card"><div class="kpi-label">Ort. Kazanç / Kayıp</div><div class="kpi-val mono">${fmtNum(r.avgWin)} / ${fmtNum(r.avgLoss)}</div><div class="kpi-sub">Maks kayıp serisi: ${r.maxLossStreak}</div></div>
-          <div class="kpi-card"><div class="kpi-label">İşlem Başı Maliyet</div><div class="kpi-val mono warn">${fmtNum(r.avgCostPerTrade)} USDT</div><div class="kpi-sub">Toplam: ${fmtNum(r.totalCosts)} USDT</div></div>
+          <div class="kpi-card"><div class="kpi-label">Sharpe Oranı</div><div class="kpi-val mono">${r.sharpeRatio !== null ? r.sharpeRatio.toFixed(2) : "-"}</div><div class="kpi-sub">Ort. Süre: ${fmtAge(r.avgDurationMs)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Komisyon / Kayma</div><div class="kpi-val mono warn">${fmtNum(r.totalFees)} / ${fmtNum(r.totalSlippage)}</div><div class="kpi-sub">Ort. Kom: ${fmtNum(r.avgCostPerTrade)} USDT</div></div>
+          <div class="kpi-card"><div class="kpi-label">Eğitim / Test (%70/%30)</div><div class="kpi-val mono" style="font-size:12px;">${fmtNum(r.inSample.netProfit)} / ${fmtNum(r.outSample.netProfit)}</div><div class="kpi-sub">WR: %${r.inSample.winRate.toFixed(0)} / %${r.outSample.winRate.toFixed(0)}</div></div>
         </div>
+        ${r.ambiguousHits > 0 ? `<div class="muted" style="font-size:11px;margin:-4px 0 8px;">Not: ${r.ambiguousHits} işlemde aynı mum içinde hem stop hem hedef görüldü; ihtiyatlı olarak Stop-Loss önce kabul edildi.</div>` : ""}
         <div class="grid-main" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));">
           <div class="panel"><div class="panel-hd">Bakiye Eğrisi (Equity Curve)</div><div class="chart-box sm"><canvas id="btEqCanvas" class="tv"></canvas></div></div>
           <div class="panel"><div class="panel-hd">Drawdown Grafiği (%)</div><div class="chart-box sm"><canvas id="btDdCanvas" class="tv"></canvas></div></div>
