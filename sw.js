@@ -1,4 +1,4 @@
-const CACHE_NAME = "kripto-pro-v3-shell-2";
+const CACHE_NAME = "kripto-pro-v4-shell-1";
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (event) => {
