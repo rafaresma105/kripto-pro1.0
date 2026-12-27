@@ -1,13 +1,13 @@
 {
-  "name": "Kripto Pro v2 — Teknik Analiz Terminali",
+  "name": "Kripto Pro v3 — Teknik Analiz Terminali",
   "short_name": "Kripto Pro",
-  "description": "Gerçek Binance Spot verileriyle kural tabanlı kripto teknik analiz ve raporlama terminali.",
+  "description": "Binance Spot verileriyle açıklanabilir teknik analiz, karar motoru, fırsat tarama, risk hesaplama, backtest ve ön-plan alarm terminali.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#070a0f",
-  "theme_color": "#070a0f",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
   "lang": "tr",
   "icons": [
     {
