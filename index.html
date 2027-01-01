@@ -319,8 +319,8 @@
     /* Bottom Dock (6 modules) */
     .bottom-dock { position: fixed; bottom: 0; left: 0; right: 0; z-index: 40; padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px)); display: flex; justify-content: center; pointer-events: none; }
     .dock-inner {
-      pointer-events: auto; display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px;
-      width: 100%; max-width: 600px; padding: 5px;
+      pointer-events: auto; display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px;
+      width: 100%; max-width: 700px; padding: 5px;
       background: var(--surface-glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--border-strong); border-radius: 17px; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.44);
     }
@@ -414,6 +414,10 @@
       <button type="button" class="dock-btn" data-tab="risk">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"></rect><path d="M8 6h8M8 10h2M14 10h2M8 14h2M14 14h2M8 18h8"></path></svg>
         <span>Risk</span>
+      </button>
+      <button type="button" class="dock-btn" data-tab="positions">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/></svg>
+        <span>Pozisyon</span>
       </button>
       <button type="button" class="dock-btn" data-tab="backtest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>
@@ -3373,7 +3377,20 @@ const STATE = {
   tab: "terminal", symbol: "BTCUSDT", tf: "1h", demo: false, reqId: 0,
   candlesByTf: {}, btcByTf: {}, liquidity: null, exchangeInfo: null,
   obState: null, bookTicker: null,
-  manualPositions: JSON.parse(localStorage.getItem("kp_manual_positions_v1") || "{}"),
+  manualPositions: (() => {
+    const current = ManualPositionManager.getOpen(null);
+    if (Object.keys(current || {}).length) return current;
+    try {
+      const legacy = JSON.parse(localStorage.getItem("kp_manual_positions_v1") || "{}");
+      for (const [symbol, p] of Object.entries(legacy || {})) {
+        if (p && isNum(p.entryPrice) && isNum(p.qty) && p.qty > 0) {
+          ManualPositionManager.add({ symbol, entryPrice: p.entryPrice, qty: p.qty,
+            stopLoss: p.stopLoss, tp1: p.tp1, tp2: p.tp2, note: p.note || "V10.1 eski yerel kayıt" });
+        }
+      }
+    } catch (_) {}
+    return ManualPositionManager.getOpen(null);
+  })(),
   openCandle: null, livePrice: null, analysis: null,
   watchlist: JSON.parse(localStorage.getItem("kp_watch_v4") || '["BTCUSDT","ETHUSDT","SOLUSDT"]'),
   watchlistResults: [], alerts: JSON.parse(localStorage.getItem("kp_alerts_v4") || "[]"),
@@ -3568,10 +3585,12 @@ function recomputeCurrentAnalysis() {
     ...STATE.liquidity,
     tickerAgeMs: (STATE.bookTicker && isNum(STATE.bookTicker.tickerTimestamp)) ? Math.max(0, MarketDataEngine.nowMs() - STATE.bookTicker.tickerTimestamp) : STATE.liquidity.tickerAgeMs
   } : null;
+  STATE.manualPositions = ManualPositionManager.getOpen(null);
   STATE.analysis = SignalDecisionEngine.analyze({
     symbol: STATE.symbol, tf: STATE.tf, rawCandles: STATE.candlesByTf[STATE.tf],
     mtfByTf: STATE.candlesByTf, btcCandles: STATE.btcByTf["4h"], assetCandles4h: STATE.candlesByTf["4h"],
-    liquidity: mergedLiq, openPosition: STATE.manualPositions[STATE.symbol] || null, isDemo: STATE.demo
+    liquidity: mergedLiq, openPosition: ManualPositionManager.getOpen(STATE.symbol),
+    livePrice: STATE.livePrice, isDemo: STATE.demo
   });
   const a = STATE.analysis;
   if (STATE.demo) updateSourcePill("DEMO", "demo");
@@ -3675,6 +3694,16 @@ function renderTerminal() {
       <div class="kpi-card"><div class="kpi-label">TP1 / TP2</div><div class="kpi-val mono up">${fmtPrice(tp.tp1)} / ${fmtPrice(tp.tp2)}</div></div>
       <div class="kpi-card"><div class="kpi-label">Net R:R (TP1)</div><div class="kpi-val mono">${isNum(tp.netRR1) ? fmtNum(tp.netRR1, 2) : "—"}</div></div>
     </div>
+    <div class="panel"><div class="panel-hd"><span>Giriş Geçerliliği ve Veri Kalitesi</span><span class="mono">${esc(a.entryFreshness ? a.entryFreshness.status : "UNKNOWN")}</span></div><div class="panel-bd">
+      <div class="kv"><span>Giriş bölgesi</span><strong class="mono">${fmtPrice(tp.entryZoneLow)} – ${fmtPrice(tp.entryZoneHigh)}</strong></div>
+      <div class="kv"><span>Canlı fiyat</span><strong class="mono">${fmtPrice(STATE.livePrice)}</strong></div>
+      <div class="kv"><span>Giriş kontrolü</span><span>${esc(a.entryFreshness ? a.entryFreshness.reason : "Kontrol edilemedi")}</span></div>
+      <div class="kv"><span>Order book</span><strong>${STATE.obState && STATE.obState.synced ? "SENKRONİZE" : "SENKRONİZE DEĞİL"}</strong></div>
+      <div class="kv"><span>Depth yaşı</span><span class="mono">${a.liquidity && isNum(a.liquidity.bookDataAgeMs) ? Math.round(a.liquidity.bookDataAgeMs) + " ms" : "—"}</span></div>
+      <div class="kv"><span>BookTicker yaşı</span><span class="mono">${a.liquidity && isNum(a.liquidity.tickerAgeMs) ? Math.round(a.liquidity.tickerAgeMs) + " ms" : "—"}</span></div>
+      <div class="kv"><span>Hesap risk durumu</span><span>${esc(JSON.stringify(a.riskStatus || {}))}</span></div>
+      <div class="kv"><span>Engellenen koşullar</span><span>${a.failedGates && a.failedGates.length ? esc(a.failedGates.join(" · ")) : "Yok"}</span></div>
+    </div></div>
     <div class="panel"><div class="panel-hd"><span>Mum Grafiği (Son 100 Kapanmış Mum)</span><span class="mono muted">${esc(st.state || "—")} · ${esc(st.bos || st.choch || "")}</span></div><div class="panel-bd"><div id="mainChart" class="chart-box"></div></div></div>
     <div class="dec-grid">
       <div class="dec-box"><div class="kpi-label">MTF DOĞRULAMA (${mtf.availableCount || 0}/4)</div><ul class="report-list">${TF_LIST.map((tf) => { const d = (mtf.details && mtf.details[tf]) || {}; return `<li><strong>${tf}</strong> (${esc(TF_ROLES[tf])}): ${d.available ? `${fmtNum(d.score, 1)} · ${esc(d.direction)}` : esc(d.reason || "Eksik")}</li>`; }).join("")}</ul></div>
@@ -3691,6 +3720,95 @@ function renderSelfTestModal() {
   return `<div class="panel" style="margin-bottom:12px"><div class="panel-hd"><span>Otomatik Testler: ${rep.passed}/${rep.total} PASS (${rep.failed} FAIL)</span><button type="button" class="btn btn-sm" id="closeTestsBtn">Kapat</button></div><div class="panel-bd"><div class="table-wrap"><table><thead><tr><th>#</th><th>Test</th><th>Beklenen</th><th>Gerçek</th><th>Durum</th></tr></thead><tbody>${rep.tests.map((t) => `<tr><td class="mono">${t.id}</td><td>${esc(t.name)}</td><td class="muted">${esc(t.expected)}</td><td class="mono">${esc(t.actual)}</td><td class="${t.status === "PASS" ? "up" : "down"}"><strong>${t.status}</strong></td></tr>`).join("")}</tbody></table></div></div></div>`;
 }
 
+function renderPositions() {
+  const open = ManualPositionManager.getOpen(null);
+  const history = ManualPositionManager.getHistory();
+  const rows = Object.values(open || {});
+  return `
+    <div class="panel">
+      <div class="panel-hd"><span>Manuel Spot Pozisyonu Ekle</span><span class="muted">Yerel kayıt · Binance'e emir gönderilmez</span></div>
+      <div class="panel-bd">
+        <div class="form-grid">
+          <div class="field"><label>Sembol</label><input id="mpSymbol" type="text" value="${esc(STATE.symbol)}"/></div>
+          <div class="field"><label>Giriş fiyatı</label><input id="mpEntry" type="number" step="any" min="0" value="${isNum(STATE.analysis && STATE.analysis.price) ? STATE.analysis.price : ""}"/></div>
+          <div class="field"><label>Miktar</label><input id="mpQty" type="number" step="any" min="0"/></div>
+          <div class="field"><label>Stop Loss</label><input id="mpSL" type="number" step="any"/></div>
+          <div class="field"><label>TP1</label><input id="mpTP1" type="number" step="any"/></div>
+          <div class="field"><label>TP2</label><input id="mpTP2" type="number" step="any"/></div>
+          <div class="field"><label>Not</label><input id="mpNote" type="text"/></div>
+        </div>
+        <button type="button" class="btn btn-primary" id="mpAddBtn" style="margin-top:10px">Pozisyonu kaydet</button>
+        <div id="mpMessage" class="muted" style="margin-top:8px"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-hd"><span>Açık pozisyonlar (${rows.length})</span></div>
+      <div class="panel-bd">
+        ${rows.map((p) => `
+          <div class="item-card" style="margin-bottom:9px" data-position-card="${esc(p.symbol)}">
+            <div class="item-card-hd"><strong>${esc(p.symbol)} · SPOT LONG</strong><span class="mono">${fmtPrice(p.entryPrice)} · ${fmtNum(p.qty, 8)}</span></div>
+            <div class="form-grid">
+              <div class="field"><label>Giriş fiyatı</label><input type="number" step="any" data-edit-entry value="${p.entryPrice}"/></div>
+              <div class="field"><label>Miktar</label><input type="number" step="any" data-edit-qty value="${p.qty}"/></div>
+              <div class="field"><label>Çıkış fiyatı</label><input type="number" step="any" data-exit-price value="${p.symbol === STATE.symbol && isNum(STATE.livePrice) ? STATE.livePrice : p.entryPrice}"/></div>
+              <div class="field"><label>Kısmi satış miktarı</label><input type="number" step="any" data-reduce-qty/></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+              <button type="button" class="btn btn-sm" data-save-position>Değişiklikleri kaydet</button>
+              <button type="button" class="btn btn-sm btn-up" data-reduce-position>Kısmi satışı kaydet</button>
+              <button type="button" class="btn btn-sm btn-danger" data-close-position>Pozisyonu kapat</button>
+              <button type="button" class="btn btn-sm" data-remove-position>Kaydı sil</button>
+            </div>
+          </div>`).join("") || '<p class="muted">Henüz açık manuel pozisyon yok.</p>'}
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-hd"><span>Kapanan / azaltılan pozisyon geçmişi (${history.length})</span></div>
+      <div class="panel-bd"><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>İşlem</th><th>Miktar</th><th>Giriş</th><th>Çıkış</th><th>Gerçekleşen PnL*</th><th>Zaman</th></tr></thead><tbody>
+        ${history.slice().reverse().map((p) => `<tr><td>${esc(p.symbol)}</td><td>${esc(p.action)}</td><td class="mono">${fmtNum(p.qty, 8)}</td><td class="mono">${fmtPrice(p.entryPrice)}</td><td class="mono">${fmtPrice(p.exitPrice)}</td><td class="mono">${fmtNum(p.realizedPnl, 4)}</td><td class="mono">${fmtTSI(p.closedAt)}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">Geçmiş kayıt yok.</td></tr>'}
+      </tbody></table></div><p class="muted" style="font-size:11px">* Brüt gerçekleşen PnL; Binance komisyonu ve gerçekleşen slippage kullanıcı tarafından ayrıca dikkate alınmalıdır.</p></div>
+    </div>`;
+}
+
+function refreshManualPositionState() {
+  STATE.manualPositions = ManualPositionManager.getOpen(null);
+  recomputeCurrentAnalysis();
+  render();
+}
+
+function wirePositionUi() {
+  if ($("mpAddBtn")) $("mpAddBtn").onclick = () => {
+    const symbol = MarketDataEngine.normalizeSymbol($("mpSymbol").value);
+    if (ManualPositionManager.getOpen(symbol)) { $("mpMessage").textContent = "Bu sembolde açık kayıt var; mevcut pozisyonu düzenleyin."; return; }
+    const result = ManualPositionManager.add({
+      symbol, entryPrice: Number($("mpEntry").value), qty: Number($("mpQty").value),
+      stopLoss: Number($("mpSL").value) || null, tp1: Number($("mpTP1").value) || null,
+      tp2: Number($("mpTP2").value) || null, note: $("mpNote").value
+    });
+    $("mpMessage").textContent = result.ok ? "Pozisyon yerel olarak kaydedildi." : result.error;
+    if (result.ok) refreshManualPositionState();
+  };
+  document.querySelectorAll("[data-position-card]").forEach((card) => {
+    const symbol = card.getAttribute("data-position-card");
+    const val = (selector) => card.querySelector(selector) ? Number(card.querySelector(selector).value) : null;
+    card.querySelector("[data-save-position]").onclick = () => {
+      const result = ManualPositionManager.edit(symbol, { entryPrice: val("[data-edit-entry]"), qty: val("[data-edit-qty]") });
+      if (!result.ok) alert(result.error); else refreshManualPositionState();
+    };
+    card.querySelector("[data-reduce-position]").onclick = () => {
+      const result = ManualPositionManager.partialReduce(symbol, val("[data-reduce-qty]"), val("[data-exit-price]"));
+      if (!result.ok) alert(result.error); else refreshManualPositionState();
+    };
+    card.querySelector("[data-close-position]").onclick = () => {
+      const result = ManualPositionManager.close(symbol, val("[data-exit-price]"));
+      if (!result.ok) alert(result.error); else refreshManualPositionState();
+    };
+    card.querySelector("[data-remove-position]").onclick = () => {
+      ManualPositionManager.remove(symbol); refreshManualPositionState();
+    };
+  });
+}
+
 function render() {
   const root = $("root"); if (!root) return;
   const pfx = renderSelfTestModal();
@@ -3702,14 +3820,48 @@ function render() {
   } else if (STATE.tab === "watchlist") {
     root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Takip Listesi (${STATE.watchlist.length})</span><button type="button" class="btn btn-sm btn-primary" id="wlScanBtn">Tümünü Yenile</button></div><div class="panel-bd"><div class="card-grid">${STATE.watchlist.map((s) => { const r = STATE.watchlistResults.find((x) => x.symbol === s); return `<div class="item-card"><div class="item-card-hd"><strong>${esc(s)}</strong><button type="button" class="btn btn-sm" data-open="${esc(s)}">Analiz</button></div><div class="item-card-meta mono">${r ? (r.error ? esc(r.error) : `${fmtPrice(r.price)} · ${esc(r.conditionLabel)}`) : "Yenile'ye basın."}</div></div>`; }).join("")}</div></div></div>`;
     root.querySelectorAll("[data-open]").forEach((b) => { b.onclick = () => { STATE.tab = "terminal"; syncDock(); loadSymbol(b.dataset.open, false); }; });
-    if ($("wlScanBtn")) $("wlScanBtn").onclick = async () => { const out = []; for (const s of STATE.watchlist) { try { const ctx = await fetchFullContext(s, STATE.tf, 1200, 600); out.push(SignalDecisionEngine.analyze({ symbol: s, tf: STATE.tf, rawCandles: ctx.byTf[STATE.tf], mtfByTf: ctx.byTf, btcCandles: ctx.btc, liquidity: ctx.liquidity, isDemo: STATE.demo })); } catch (e) { out.push({ symbol: s, error: e.message || "Hata" }); } } STATE.watchlistResults = out; render(); };
+    if ($("wlScanBtn")) $("wlScanBtn").onclick = async () => {
+      const out = [];
+      for (const s of STATE.watchlist) {
+        try {
+          const ctx = await fetchFullContext(s, STATE.tf, 1200, 600, { strictLiquidity: !STATE.demo });
+          const liveMid = ctx.liquidity && ctx.liquidity.bestBid > 0 && ctx.liquidity.bestAsk > 0
+            ? (ctx.liquidity.bestBid + ctx.liquidity.bestAsk) / 2 : null;
+          out.push(SignalDecisionEngine.analyze({
+            symbol: s, tf: STATE.tf, rawCandles: ctx.byTf[STATE.tf], mtfByTf: ctx.byTf,
+            btcCandles: ctx.btc, assetCandles4h: ctx.byTf["4h"], liquidity: ctx.liquidity,
+            livePrice: liveMid, isDemo: STATE.demo
+          }));
+        } catch (e) { out.push({ symbol: s, error: e.message || "Hata" }); }
+      }
+      STATE.watchlistResults = out; render();
+    };
   } else if (STATE.tab === "scanner") {
     root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Quant Tarayıcı (4 TF + Likidite)</span><button type="button" class="btn btn-sm btn-primary" id="runScanBtn">Tara</button></div><div class="panel-bd"><div class="table-wrap"><table><thead><tr><th>Sembol</th><th>Strateji</th><th>Rejim</th><th>Karar</th><th>Net R:R</th><th></th></tr></thead><tbody>${STATE.scanResults.map((r) => `<tr><td class="mono">${esc(r.symbol)}</td><td>${r.error ? "—" : esc(r.activeStrategy)}</td><td>${r.error ? "—" : esc(r.regime && r.regime.regime)}</td><td>${r.error ? esc("HATA: " + r.error) : esc(r.conditionLabel)}</td><td class="mono">${r.tradePlan && isNum(r.tradePlan.netRR1) ? fmtNum(r.tradePlan.netRR1, 2) : "—"}</td><td><button type="button" class="btn btn-sm" data-open="${esc(r.symbol)}">Aç</button></td></tr>`).join("") || `<tr><td colspan="6" class="muted">Tarama yapılmadı.</td></tr>`}</tbody></table></div></div></div>`;
     root.querySelectorAll("[data-open]").forEach((b) => { b.onclick = () => { STATE.tab = "terminal"; syncDock(); loadSymbol(b.dataset.open, false); }; });
-    if ($("runScanBtn")) $("runScanBtn").onclick = async () => { const syms = STATE.demo ? ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"] : (await MarketDataEngine.getTopUSDT(6)).map((x) => x.symbol); const out = []; for (const s of syms) { try { const ctx = await fetchFullContext(s, STATE.tf, 1200, 600); out.push(SignalDecisionEngine.analyze({ symbol: s, tf: STATE.tf, rawCandles: ctx.byTf[STATE.tf], mtfByTf: ctx.byTf, btcCandles: ctx.btc, liquidity: ctx.liquidity, isDemo: STATE.demo })); } catch (e) { out.push({ symbol: s, error: e.message || "Hata" }); } } STATE.scanResults = out; render(); };
+    if ($("runScanBtn")) $("runScanBtn").onclick = async () => {
+      const syms = STATE.demo ? ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"] : (await MarketDataEngine.getTopUSDT(6)).map((x) => x.symbol);
+      const out = [];
+      for (const s of syms) {
+        try {
+          const ctx = await fetchFullContext(s, STATE.tf, 1200, 600, { strictLiquidity: !STATE.demo });
+          const liveMid = ctx.liquidity && ctx.liquidity.bestBid > 0 && ctx.liquidity.bestAsk > 0
+            ? (ctx.liquidity.bestBid + ctx.liquidity.bestAsk) / 2 : null;
+          out.push(SignalDecisionEngine.analyze({
+            symbol: s, tf: STATE.tf, rawCandles: ctx.byTf[STATE.tf], mtfByTf: ctx.byTf,
+            btcCandles: ctx.btc, assetCandles4h: ctx.byTf["4h"], liquidity: ctx.liquidity,
+            livePrice: liveMid, isDemo: STATE.demo
+          }));
+        } catch (e) { out.push({ symbol: s, error: e.message || "Hata" }); }
+      }
+      STATE.scanResults = out; render();
+    };
   } else if (STATE.tab === "risk") {
     root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Spot Risk Yönetimi (SHORT Devre Dışı)</span></div><div class="panel-bd"><div class="form-grid"><div class="field"><label>Bakiye (USDT)</label><input id="rkBal" type="number" value="1000"/></div><div class="field"><label>Risk (%)</label><input id="rkPct" type="number" step="0.1" value="1"/></div><div class="field"><label>Giriş</label><input id="rkEntry" type="number" step="any" value="${STATE.analysis ? STATE.analysis.price : 100}"/></div><div class="field"><label>Stop (&lt; Giriş)</label><input id="rkStop" type="number" step="any" value="${STATE.analysis ? round(STATE.analysis.price * 0.98, 4) : 98}"/></div><div class="field"><label>TP1 (&gt; Giriş)</label><input id="rkTp" type="number" step="any" value="${STATE.analysis ? round(STATE.analysis.price * 1.04, 4) : 104}"/></div><div class="field"><label>Komisyon (%)</label><input id="rkFee" type="number" step="0.01" value="0.10"/></div></div><button type="button" class="btn btn-primary" id="rkCalcBtn" style="margin-top:10px">Hesapla</button><div id="rkOut" style="margin-top:12px"></div></div></div>`;
     if ($("rkCalcBtn")) $("rkCalcBtn").onclick = () => { const r = RiskEngine.calc({ balance: Number($("rkBal").value), riskPct: Number($("rkPct").value), entry: Number($("rkEntry").value), stop: Number($("rkStop").value), tp1: Number($("rkTp").value), mode: "spot", feePct: Number($("rkFee").value), exchangeInfo: STATE.exchangeInfo }); $("rkOut").innerHTML = r.ok ? `<div class="kpi-strip"><div class="kpi-card"><div class="kpi-label">Pozisyon</div><div class="kpi-val mono">${fmtNum(r.notionalAdj, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Gerekli Nakit</div><div class="kpi-val mono">${fmtNum(r.totalCashRequired, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Gerçek Risk</div><div class="kpi-val mono">${fmtNum(r.actualRisk, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Net R:R</div><div class="kpi-val mono">${isNum(r.netRR1) ? fmtNum(r.netRR1, 2) : "—"}</div></div></div>` : `<div class="banner err" style="display:block">${esc(r.error)}</div>`; };
+  } else if (STATE.tab === "positions") {
+    root.innerHTML = pfx + renderPositions();
+    wirePositionUi();
   } else if (STATE.tab === "backtest") {
     const b = STATE.btResult;
     root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Backtest (19 Metrik · Event-Time Equity · MTF Isınmalı)</span></div><div class="panel-bd"><div class="form-grid"><div class="field"><label>Mum Sayısı</label><input id="btBars" type="number" value="1500" min="400"/></div><div class="field"><label>Sermaye</label><input id="btCap" type="number" value="10000"/></div></div><button type="button" class="btn btn-primary" id="btRunBtn" style="margin-top:10px">Çalıştır</button>${b ? (b.ok ? `<div id="eqChart" class="chart-box" style="margin-top:12px"></div><div class="kpi-strip" style="margin-top:10px"><div class="kpi-card"><div class="kpi-label">Net Getiri / CAGR</div><div class="kpi-val mono">${fmtPct(b.netTotalReturnPct, 2, true)} / ${fmtPct(b.cagrPct, 1, true)}</div></div><div class="kpi-card"><div class="kpi-label">Sharpe / Sortino / Calmar</div><div class="kpi-val mono">${fmtNum(b.sharpeRatio, 2)} / ${fmtNum(b.sortinoRatio, 2)} / ${fmtNum(b.calmarRatio, 2)}</div></div><div class="kpi-card"><div class="kpi-label">PF / Expectancy / Avg R</div><div class="kpi-val mono">${esc(b.profitFactorLabel)} / ${fmtNum(b.expectancy, 2)} / ${fmtNum(b.avgR, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Max DD / İşlem</div><div class="kpi-val mono">${fmtPct(b.maxDrawdownPct, 2)} / ${b.totalTrades}</div></div></div><p class="muted" style="font-size:12px">${b.reliable ? "Tarihsel kapsam tam." : "UYARI: Eksik MTF ısınma geçmişi!"} · ${esc(b.statisticalUncertainty)} · ${esc(b.disclaimer)}</p>` : `<div class="banner err" style="display:block;margin-top:10px">${esc(b.error)}</div>`) : ""}</div></div>`;
