@@ -432,19 +432,135 @@
 
 /* ============================================================================
    KRİPTO PRO 3.0 — QUANTITATIVE TRADING & SIGNAL ENGINE
-   ENGINE_VERSION: analysis-v6.0-quant | PARAM_VERSION: p4.0
+   ENGINE_VERSION: analysis-v7.0-quant | PARAM_VERSION: p5.0
    16 Modüler Bileşen:
    MarketDataEngine · DataValidationEngine · IndicatorEngine · MarketStructureEngine
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (54 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (72 Test)
    ============================================================================ */
 
-const ENGINE_VERSION = "analysis-v6.0-quant";
-const PARAM_VERSION = "p4.0";
+const ENGINE_VERSION = "analysis-v7.0-quant";
+const PARAM_VERSION = "p5.0";
 
-const TF_LIST = ["15m", "1h", "4h", "1d"];
+const ANALYSIS_CONFIG = {
+  timeframes: {
+    macro: "1d",
+    trend: "4h",
+    setup: "1h",
+    entry: "15m"
+  },
+
+  minimumCandles: {
+    "1d": 250,
+    "4h": 250,
+    "1h": 250,
+    "15m": 250
+  },
+
+  indicators: {
+    emaFast: 20,
+    emaMedium: 50,
+    emaSlow: 100,
+    emaLong: 200,
+
+    rsiPeriod: 14,
+    adxPeriod: 14,
+    atrPeriod: 14,
+
+    macdFast: 12,
+    macdSlow: 26,
+    macdSignal: 9,
+
+    bollingerPeriod: 20,
+    bollingerDeviation: 2,
+
+    volumeSmaPeriod: 20,
+    breakoutLookback: 20,
+
+    swingLeftBars: 3,
+    swingRightBars: 3,
+
+    regimeLookback: 500
+  },
+
+  scoreWeights: {
+    trend: 20,
+    marketStructure: 15,
+    momentum: 15,
+    volume: 10,
+    multiTimeframe: 20,
+    btcContext: 5,
+    marketRegime: 10,
+    liquidity: 5
+  },
+
+  signalThresholds: {
+    buy: 78,
+    watch: 65,
+    strongBuy: 88
+  },
+
+  regime: {
+    strongTrendAdx: 25,
+    trendAdxMinimum: 20,
+    rangeAdxMaximum: 18,
+    transitionAdxMinimum: 18,
+    transitionAdxMaximum: 25,
+    highVolatilityPercentile: 90,
+    extremeVolatilityPercentile: 95,
+    lowVolatilityPercentile: 10
+  },
+
+  volume: {
+    trendMinimumRelativeVolume: 1.20,
+    breakoutMinimumRelativeVolume: 1.50,
+    reversalMinimumRelativeVolume: 1.10
+  },
+
+  liquidity: {
+    maxSpreadBpsMajor: 10,
+    maxSpreadBpsAltcoin: 20,
+    maxBookDataAgeMs: 2000,
+    maxTickerAgeMs: 5000,
+    minimumDepthToOrderRatio: 10,
+    maxEstimatedImpactBps: 10
+  },
+
+  execution: {
+    defaultTakerFeeBps: 10,
+    defaultSlippageBps: 5,
+    useActualAccountFeesWhenAvailable: true
+  },
+
+  risk: {
+    baseRiskPercent: 0.50,
+    maximumRiskPercent: 1.00,
+    dailyLossLimitPercent: 2.00,
+    weeklyLossLimitPercent: 5.00,
+    maximumTotalOpenRiskPercent: 1.50,
+    maximumOpenPositions: 3
+  },
+
+  tradePlan: {
+    minimumStopAtr: 1.50,
+    maximumStopAtr: 2.50,
+    structureBufferAtr: 0.20,
+    takeProfit1R: 1.50,
+    takeProfit2R: 2.50,
+    takeProfit1ClosePercent: 50,
+    takeProfit2ClosePercent: 50,
+    minimumNetRewardRisk: 1.80
+  }
+};
+
+const TF_LIST = [
+  ANALYSIS_CONFIG.timeframes.entry,
+  ANALYSIS_CONFIG.timeframes.setup,
+  ANALYSIS_CONFIG.timeframes.trend,
+  ANALYSIS_CONFIG.timeframes.macro
+];
 const TF_MS = {
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,
@@ -458,8 +574,17 @@ const TF_ROLES = {
   "1h": "İşlem kurulumu",
   "15m": "Giriş zamanlaması"
 };
-
-const DIRECTIONAL_WEIGHTS = { trend: 35, momentum: 25, volume: 20, mtf: 20 };
+const MAJOR_SYMBOLS = new Set(["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT"]);
+const DIRECTIONAL_WEIGHTS = {
+  trend: ANALYSIS_CONFIG.scoreWeights.trend,
+  marketStructure: ANALYSIS_CONFIG.scoreWeights.marketStructure,
+  momentum: ANALYSIS_CONFIG.scoreWeights.momentum,
+  volume: ANALYSIS_CONFIG.scoreWeights.volume,
+  multiTimeframe: ANALYSIS_CONFIG.scoreWeights.multiTimeframe,
+  btcContext: ANALYSIS_CONFIG.scoreWeights.btcContext,
+  marketRegime: ANALYSIS_CONFIG.scoreWeights.marketRegime,
+  liquidity: ANALYSIS_CONFIG.scoreWeights.liquidity
+};
 
 const BINANCE_BASES = [
   "https://api.binance.com/api/v3",
@@ -1396,289 +1521,678 @@ const VolumeEngine = {
 };
 
 /* ============================================================================
-   8. VolatilityRegimeEngine — 10 Ayrı Piyasa Rejimi
+   8. VolatilityRegimeEngine — Merkezi ANALYSIS_CONFIG Rejim Sınıflandırıcısı
    ============================================================================ */
+const LiquidityEngine = {
+  evaluate(symbol, liquidity, orderNotional = null, nowMs = null) {
+    const cfg = ANALYSIS_CONFIG.liquidity;
+    const isMajor = MAJOR_SYMBOLS.has(String(symbol || "").toUpperCase());
+    const maxSpreadBps = isMajor ? cfg.maxSpreadBpsMajor : cfg.maxSpreadBpsAltcoin;
+    if (!liquidity || typeof liquidity !== "object") {
+      return {
+        available: false, ok: false, score: 0, isMajor, maxSpreadBps,
+        spreadBps: null, spreadPct: null, bookDataAgeMs: null, tickerAgeMs: null,
+        depthToOrderRatio: null, estimatedImpactBps: null,
+        reason: "Canlı spread/order book verisi yok (spread 0 kabul edilmez)."
+      };
+    }
+    const spreadBps = isNum(liquidity.spreadBps)
+      ? liquidity.spreadBps
+      : (isNum(liquidity.spreadPct) ? liquidity.spreadPct * 100 : null);
+    if (!isNum(spreadBps) || spreadBps < 0) {
+      return {
+        available: false, ok: false, score: 0, isMajor, maxSpreadBps,
+        spreadBps: null, spreadPct: null, bookDataAgeMs: null, tickerAgeMs: null,
+        depthToOrderRatio: null, estimatedImpactBps: null,
+        reason: "Spread değeri bilinmiyor."
+      };
+    }
+    const refNow = isNum(nowMs) ? nowMs : Date.now();
+    const bookDataAgeMs = isNum(liquidity.bookDataAgeMs)
+      ? liquidity.bookDataAgeMs
+      : (isNum(liquidity.bookTimestamp) ? Math.max(0, refNow - liquidity.bookTimestamp) : null);
+    const tickerAgeMs = isNum(liquidity.tickerAgeMs)
+      ? liquidity.tickerAgeMs
+      : (isNum(liquidity.tickerTimestamp) ? Math.max(0, refNow - liquidity.tickerTimestamp) : null);
+
+    let depthToOrderRatio = isNum(liquidity.depthToOrderRatio) ? liquidity.depthToOrderRatio : null;
+    if (depthToOrderRatio === null && isNum(liquidity.availableDepthNotional) && isNum(orderNotional) && orderNotional > 0) {
+      depthToOrderRatio = liquidity.availableDepthNotional / orderNotional;
+    }
+    const estimatedImpactBps = isNum(liquidity.estimatedImpactBps) ? liquidity.estimatedImpactBps : null;
+
+    const fails = [];
+    if (spreadBps > maxSpreadBps) fails.push(`Spread (${round(spreadBps, 1)} bps) sınırı (${maxSpreadBps} bps) aştı.`);
+    if (isNum(bookDataAgeMs) && bookDataAgeMs > cfg.maxBookDataAgeMs) fails.push(`Order book verisi eski (${bookDataAgeMs}ms > ${cfg.maxBookDataAgeMs}ms).`);
+    if (isNum(tickerAgeMs) && tickerAgeMs > cfg.maxTickerAgeMs) fails.push(`Ticker verisi eski (${tickerAgeMs}ms > ${cfg.maxTickerAgeMs}ms).`);
+    if (isNum(depthToOrderRatio) && depthToOrderRatio < cfg.minimumDepthToOrderRatio) fails.push(`Derinlik/emir oranı düşük (${round(depthToOrderRatio, 1)}x < ${cfg.minimumDepthToOrderRatio}x).`);
+    if (isNum(estimatedImpactBps) && estimatedImpactBps > cfg.maxEstimatedImpactBps) fails.push(`Tahmini piyasa etkisi yüksek (${round(estimatedImpactBps, 1)} bps > ${cfg.maxEstimatedImpactBps} bps).`);
+
+    const ok = fails.length === 0;
+    let score = 100;
+    if (!ok) score = 0;
+    else {
+      const ratio = spreadBps / Math.max(1, maxSpreadBps);
+      score = clamp(round(100 - ratio * 35, 1), 60, 100);
+    }
+    return {
+      available: true, ok, score, isMajor, maxSpreadBps,
+      spreadBps: round(spreadBps, 2), spreadPct: round(spreadBps / 100, 4),
+      bookDataAgeMs, tickerAgeMs,
+      depthToOrderRatio: isNum(depthToOrderRatio) ? round(depthToOrderRatio, 2) : null,
+      estimatedImpactBps: isNum(estimatedImpactBps) ? round(estimatedImpactBps, 2) : null,
+      reason: ok ? `Likidite uygun (spread ${round(spreadBps, 1)} bps).` : fails.join(" ")
+    };
+  }
+};
+
 const VolatilityRegimeEngine = {
-  WINDOW: 500,
+  WINDOW: ANALYSIS_CONFIG.indicators.regimeLookback,
 
   evaluate(ind, idx, trend, structure, liquidity = null) {
+    const rCfg = ANALYSIS_CONFIG.regime;
     const atr = ind.atr14[idx], atrPct = ind.atrPct[idx], bw = ind.bb.bandwidth[idx];
     const prevBw = idx >= 10 ? ind.bb.bandwidth[idx - 10] : null;
     const adx = ind.adx14.adx[idx];
+    const ema20 = ind.ema20[idx], ema50 = ind.ema50[idx], ema200 = ind.ema200[idx];
+    const rvol = ind.rvol20[idx];
+
     const samples = [];
-    for (let i = Math.max(0, idx - this.WINDOW + 1); i <= idx; i++) if (isNum(ind.atrPct[i])) samples.push(ind.atrPct[i]);
+    for (let i = Math.max(0, idx - this.WINDOW + 1); i <= idx; i++) {
+      if (isNum(ind.atrPct[i])) samples.push(ind.atrPct[i]);
+    }
     const hasPct = isNum(atrPct) && samples.length >= this.WINDOW;
     const pct = hasPct ? round((samples.filter((v) => v <= atrPct).length / samples.length) * 100, 1) : null;
 
-    const spreadPct = liquidity && isNum(liquidity.spreadPct) ? liquidity.spreadPct : null;
-    let regime = "Sideways / Range";
-    if (isNum(spreadPct) && spreadPct > 0.35) regime = "Low Liquidity / Unstable Market";
-    else if (hasPct && pct >= 85) regime = "High Volatility / High Risk";
-    else if (isNum(bw) && isNum(prevBw) && bw > prevBw * 1.25) regime = "Volatility Expansion";
-    else if (isNum(bw) && isNum(prevBw) && bw < prevBw * 0.78) regime = "Volatility Contraction";
-    else if (structure && structure.state === "YATAY_YAPI" && hasPct && pct < 35) regime = "Breakout Potential";
-    else if (isNum(trend && trend.score) && isNum(adx)) {
-      if (trend.score >= 65 && adx >= 25) regime = "Strong Bullish Trend";
-      else if (trend.score >= 58 && adx >= 18) regime = "Weak Bullish Trend";
-      else if (trend.score <= 35 && adx >= 25) regime = "Strong Bearish Trend";
-      else if (trend.score <= 42 && adx >= 18) regime = "Weak Bearish Trend";
+    const spreadBps = liquidity && isNum(liquidity.spreadBps)
+      ? liquidity.spreadBps
+      : (liquidity && isNum(liquidity.spreadPct) ? liquidity.spreadPct * 100 : null);
+
+    let regime = "UNKNOWN";
+    let volatilityState = "UNKNOWN";
+    let score = 0;
+
+    if (isNum(spreadBps) && spreadBps > 35) {
+      regime = "Low Liquidity / Unstable Market";
+      volatilityState = "UNSTABLE";
+      score = 0;
+    } else if (!hasPct || !isNum(adx)) {
+      regime = "UNKNOWN";
+      volatilityState = hasPct ? "NORMAL" : "UNKNOWN";
+      score = 0;
+    } else {
+      if (pct > rCfg.extremeVolatilityPercentile) {
+        volatilityState = "EXTREME";
+        regime = "EXTREME_VOLATILITY";
+        score = 10;
+      } else if (pct > rCfg.highVolatilityPercentile) {
+        volatilityState = "HIGH";
+        regime = "HIGH_VOLATILITY";
+        score = 35;
+      } else {
+        volatilityState = pct < rCfg.lowVolatilityPercentile ? "LOW" : "NORMAL";
+        const emaBull = isNum(ema20) && isNum(ema50) && ema20 > ema50;
+        const emaBear = isNum(ema20) && isNum(ema50) && ema20 < ema50;
+        const structBull = structure && structure.state === "YUKARI_YAPI";
+        const structBear = structure && structure.state === "ASAGI_YAPI";
+        const volExpanding = isNum(bw) && isNum(prevBw) && bw > prevBw * 1.10;
+        const trendScoreVal = trend && isNum(trend.score) ? trend.score : 50;
+
+        if (adx >= rCfg.strongTrendAdx && (emaBull || trendScoreVal >= 60) && (structBull || !structBear)) {
+          regime = "STRONG_BULLISH_TREND";
+          score = 92;
+        } else if (adx >= rCfg.strongTrendAdx && (emaBear || trendScoreVal <= 40) && (structBear || !structBull)) {
+          regime = "STRONG_BEARISH_TREND";
+          score = 20;
+        } else if (adx >= rCfg.trendAdxMinimum && emaBull) {
+          regime = "TREND_UP";
+          score = 78;
+        } else if (adx >= rCfg.trendAdxMinimum && emaBear) {
+          regime = "TREND_DOWN";
+          score = 30;
+        } else if (adx < rCfg.rangeAdxMaximum) {
+          regime = volExpanding ? "TRANSITION" : "RANGE";
+          score = regime === "RANGE" ? 60 : 50;
+        } else {
+          regime = "TRANSITION";
+          score = 52;
+        }
+      }
     }
 
-    const recommendedStrategy = (regime === "Strong Bullish Trend" || regime === "Weak Bullish Trend" || regime === "Strong Bearish Trend" || regime === "Weak Bearish Trend")
+    const recommendedStrategy = (regime === "STRONG_BULLISH_TREND" || regime === "TREND_UP")
       ? "STRATEGY_A_TREND"
-      : (regime === "Volatility Contraction" || regime === "Breakout Potential" || regime === "Volatility Expansion")
+      : (regime === "TRANSITION" || (volatilityState === "LOW" && regime !== "UNKNOWN"))
       ? "STRATEGY_B_BREAKOUT"
-      : (regime === "Sideways / Range")
+      : (regime === "RANGE")
       ? "STRATEGY_C_MEAN_REVERSION"
       : "NONE_HIGH_RISK";
 
     return {
-      available: hasPct, inDirectionalScore: false,
-      atr: round(atr, 4), atrPct: round(atrPct, 3), bbBandwidth: round(bw, 4),
+      available: regime !== "UNKNOWN",
+      inDirectionalScore: true,
+      weight: ANALYSIS_CONFIG.scoreWeights.marketRegime,
+      score,
+      atr: round(atr, 6), atrPct: round(atrPct, 3), bbBandwidth: round(bw, 4),
+      adx: round(adx, 2), rvol: round(rvol, 2),
       percentile: pct, sampleCount: samples.length, requiredSamples: this.WINDOW,
-      regime, recommendedStrategy
+      volatilityState, regime,
+      blockedNewEntry: regime === "UNKNOWN" || regime === "EXTREME_VOLATILITY" || regime === "Low Liquidity / Unstable Market",
+      recommendedStrategy
     };
   }
 };
 
 /* ============================================================================
-   9. Üç Ayrı Strateji Motoru (A: Trend · B: Breakout · C: Mean Reversion)
+   9. Üç Bağımsız Strateji Motoru (Kesin ANALYSIS_CONFIG Eşikleri)
    ============================================================================ */
 const StrategyEngine = {
-  trendFollowing(ind, idx, trend, momentum, volume, structure) {
-    if (!trend.available || !momentum.available || !volume.available) return { name: "STRATEGY_A_TREND", eligible: false, signal: "BEKLE", reason: "Zorunlu modüller eksik." };
-    const bull = trend.score >= 62 && momentum.score >= 52 && volume.score >= 48 && structure.state !== "ASAGI_YAPI";
-    const bear = trend.score <= 38 && momentum.score <= 48 && volume.score <= 52;
-    return {
-      name: "STRATEGY_A_TREND", eligible: true,
-      signal: bull ? "AL" : bear ? "ÇIK" : "BEKLE",
-      score: round(trend.score * 0.50 + momentum.score * 0.30 + volume.score * 0.20, 1),
-      reason: bull ? "EMA dizilimi, ADX/DMI, yapı ve hacim trendi destekliyor." : bear ? "Trend ve momentum zayıfladı (Spot çıkış/azaltma sinyali)." : "Trend teyit koşulları tam değil."
-    };
-  },
+  trendFollowing(ind, idx, trend, momentum, volume, structure, ctx = {}) {
+    const vMin = ANALYSIS_CONFIG.volume.trendMinimumRelativeVolume;
+    const adxMin = ANALYSIS_CONFIG.regime.trendAdxMinimum;
+    const fails = [];
+    const cur = ctx.curCandle || null;
+    const ema20 = ind && ind.ema20 ? ind.ema20[idx] : null;
+    const ema50 = ind && ind.ema50 ? ind.ema50[idx] : null;
+    const atr = ind && ind.atr14 ? ind.atr14[idx] : null;
+    const rsi = ind && ind.rsi14 ? ind.rsi14[idx] : null;
+    const macdH = ind && ind.macd && ind.macd.hist ? ind.macd.hist[idx] : null;
+    const prevMacdH = ind && ind.macd && ind.macd.hist && idx > 0 ? ind.macd.hist[idx - 1] : null;
+    const adx = ind && ind.adx14 && ind.adx14.adx ? ind.adx14.adx[idx] : null;
+    const rvol = ind && ind.rvol20 ? ind.rvol20[idx] : null;
 
-  breakoutTrading(candles, ind, idx, structure, volume) {
-    const cur = candles[idx], rvol = ind.rvol20[idx], bw = ind.bb.bandwidth[idx];
-    if (!structure || !isNum(rvol) || !isNum(bw)) return { name: "STRATEGY_B_BREAKOUT", eligible: false, signal: "BEKLE", fakeoutRisk: null, reason: "Kırılım verisi eksik." };
-    const volOk = rvol >= 1.3;
-    const upBreak = structure.breakout === "UP_BREAKOUT" && volOk && !structure.fakeout;
-    const fakeoutRisk = structure.fakeout ? "YÜKSEK" : (volOk ? "DÜŞÜK" : "ORTA");
-    return {
-      name: "STRATEGY_B_BREAKOUT", eligible: true,
-      signal: upBreak ? "AL" : "BEKLE", fakeoutRisk,
-      score: upBreak ? 72 : structure.fakeout ? 35 : 50,
-      reason: upBreak ? `Onaylı direnç üstü kapanış + RVOL ${fmtNum(rvol, 2)}x.` : structure.fakeout ? "Fitil kaynaklı sahte kırılım (fakeout) riski yüksek." : "Hacimli kapanışlı kırılım bekleniyor."
-    };
-  },
-
-  meanReversion(ind, idx, trend, structure) {
-    const c = ind.closes[idx], rsi = ind.rsi14[idx], lo = ind.bb.lower[idx], up = ind.bb.upper[idx], vwap = ind.vwap[idx];
-    if (!isNum(rsi) || !isNum(lo) || !isNum(up) || !isNum(vwap)) return { name: "STRATEGY_C_MEAN_REVERSION", eligible: false, signal: "BEKLE", reason: "Ortalamaya dönüş verisi eksik." };
-    // Güçlü düşüş trendinde sırf RSI < 30 diye AL üretme!
-    if (trend && isNum(trend.score) && trend.score <= 35) {
-      return { name: "STRATEGY_C_MEAN_REVERSION", eligible: false, signal: "BEKLE", reason: "Güçlü düşüş trendinde ortalamaya dönüş engellendi." };
+    if (!trend || !trend.available || !momentum || !momentum.available || !volume || !volume.available) {
+      return { name: "STRATEGY_A_TREND", eligible: false, signal: "WAIT", reason: "Zorunlu modüller eksik.", failedConditions: ["Zorunlu modüller eksik"] };
     }
-    const buySetup = c <= lo * 1.005 && rsi <= 36 && c < vwap;
-    const exitSetup = c >= up * 0.995 && rsi >= 68;
+    const mtf = ctx.mtfDetails || {};
+    if (mtf["1d"] && mtf["1d"].available && !mtf["1d"].macroBull) fails.push("1D ana yön pozitif değil.");
+    if (mtf["4h"] && mtf["4h"].available) {
+      if (!(mtf["4h"].ema20 > mtf["4h"].ema50)) fails.push("4H EMA20 > EMA50 değil.");
+      if (!(mtf["4h"].close > mtf["4h"].ema20)) fails.push("4H kapanış EMA20 üzerinde değil.");
+      if (!(isNum(mtf["4h"].adx) && mtf["4h"].adx >= adxMin)) fails.push(`4H ADX < ${adxMin}.`);
+      if (!(isNum(mtf["4h"].macdHist) && mtf["4h"].macdHist > 0)) fails.push("4H MACD histogram <= 0.");
+    }
+    // Mevcut TF / 1H koşulları
+    if (isNum(ema20) && isNum(ema50) && !(ema20 > ema50)) fails.push("1H EMA20 > EMA50 değil.");
+    if (isNum(rsi) && !(rsi >= 52 && rsi <= 68)) fails.push(`1H RSI (${round(rsi, 1)}) 52–68 aralığında değil.`);
+    if (isNum(macdH) && (macdH <= 0 || (isNum(prevMacdH) && macdH < prevMacdH))) fails.push("MACD histogram pozitif veya güçlenmiyor.");
+    if (isNum(rvol) && rvol < vMin) fails.push(`RVOL (${round(rvol, 2)}) < ${vMin}.`);
+    if (structure && structure.state !== "YUKARI_YAPI") fails.push("Onaylı piyasa yapısı HH/HL değil.");
+    if (isNum(adx) && adx < adxMin && !(mtf["4h"] && mtf["4h"].available && mtf["4h"].adx >= adxMin)) fails.push(`ADX < ${adxMin}.`);
+    if (cur && isNum(ema20) && isNum(atr) && atr > 0 && (cur.close - ema20) > 2.5 * atr) fails.push("Fiyat EMA20'den aşırı uzaklaştı (>2.5 ATR), kovalanmıyor.");
+    if (mtf["15m"] && mtf["15m"].available && !mtf["15m"].entryConfirmed) fails.push("15M giriş teyidi alınmadı.");
+
+    const ok = fails.length === 0;
+    const score = round((trend.score || 0) * 0.45 + (momentum.score || 0) * 0.30 + (volume.score || 0) * 0.25, 1);
+    return {
+      name: "STRATEGY_A_TREND", eligible: true, signal: ok ? "BUY" : (trend.score <= 35 && momentum.score <= 40 ? "SELL" : "WAIT"),
+      score, failedConditions: fails,
+      reason: ok ? "1D/4H/1H/15M trend takip koşulları sağlandı." : fails.join(" ")
+    };
+  },
+
+  breakoutTrading(candles, ind, idx, structure, volume, ctx = {}) {
+    const lookback = ANALYSIS_CONFIG.indicators.breakoutLookback;
+    const vMin = ANALYSIS_CONFIG.volume.breakoutMinimumRelativeVolume;
+    const adxMin = ANALYSIS_CONFIG.regime.trendAdxMinimum;
+    if (!candles || idx < lookback || !ind || !ind.rvol20 || !ind.atr14 || !ind.adx14) {
+      return { name: "STRATEGY_B_BREAKOUT", eligible: false, signal: "WAIT", fakeoutRisk: "YÜKSEK", failedConditions: ["Kırılım verisi eksik"], reason: "Kırılım verisi eksik." };
+    }
+    const cur = candles[idx], atr = ind.atr14[idx], rvol = ind.rvol20[idx], adx = ind.adx14.adx[idx];
+    if (!cur || !isNum(atr) || atr <= 0 || !isNum(rvol) || !isNum(adx)) {
+      return { name: "STRATEGY_B_BREAKOUT", eligible: false, signal: "WAIT", fakeoutRisk: "YÜKSEK", failedConditions: ["ATR/RVOL/ADX eksik"], reason: "ATR/RVOL/ADX eksik." };
+    }
+    // Önceki 20 KAPANMIŞ mumun en yüksek seviyesi (güncel mum HARİÇ)
+    let resistance = -Infinity;
+    for (let j = idx - lookback; j < idx; j++) {
+      if (candles[j] && candles[j].high > resistance) resistance = candles[j].high;
+    }
+    const range = cur.high - cur.low;
+    const body = Math.abs(cur.close - cur.open);
+    const bodyRatio = range > 0 ? body / range : 0;
+    const closePosRatio = range > 0 ? (cur.close - cur.low) / range : 0;
+    const wickOnlyBreak = cur.high > resistance && cur.close <= resistance;
+    const closeBreakOk = cur.close >= resistance + 0.10 * atr;
+
+    const fails = [];
+    if (wickOnlyBreak) fails.push("Yalnızca fitil kırılımı (sahte kırılım/fakeout) reddedildi.");
+    else if (!closeBreakOk) fails.push("Kapanış 20 bar direncinin en az 0.10 ATR üstünde değil.");
+    if (bodyRatio < 0.60) fails.push(`Mum gövde oranı (${round(bodyRatio * 100, 1)}%) < %60.`);
+    if (closePosRatio < 0.80) fails.push(`Kapanış üst %20 bölümünde değil (${round(closePosRatio * 100, 1)}%).`);
+    if (rvol < vMin) fails.push(`RVOL (${round(rvol, 2)}) < ${vMin}.`);
+    if (adx < adxMin) fails.push(`ADX (${round(adx, 1)}) < ${adxMin}.`);
+    const mtf = ctx.mtfDetails || {};
+    if (mtf["1d"] && mtf["1d"].available && mtf["1d"].trendScore <= 35) fails.push("1D trend engelleyici düşüşte.");
+    if (mtf["4h"] && mtf["4h"].available && mtf["4h"].trendScore <= 35) fails.push("4H trend engelleyici düşüşte.");
+
+    const fakeoutRisk = wickOnlyBreak ? "YÜKSEK" : (rvol >= vMin && bodyRatio >= 0.60 ? "DÜŞÜK" : "ORTA");
+    const ok = fails.length === 0;
+    return {
+      name: "STRATEGY_B_BREAKOUT", eligible: true, signal: ok ? "BUY" : "WAIT",
+      resistance: round(resistance, 6), bodyRatio: round(bodyRatio, 3), closePosRatio: round(closePosRatio, 3),
+      fakeoutRisk, score: ok ? 82 : wickOnlyBreak ? 25 : 48, failedConditions: fails,
+      reason: ok ? `Onaylı breakout: kapanış direnç +0.10 ATR üstü, gövde %${round(bodyRatio * 100, 0)}, RVOL ${round(rvol, 2)}x.` : fails.join(" ")
+    };
+  },
+
+  meanReversion(ind, idx, trend, structure, ctx = {}) {
+    const vMin = ANALYSIS_CONFIG.volume.reversalMinimumRelativeVolume;
+    if (!ind || idx < 1 || !ind.rsi14 || !ind.bb || !ind.adx14 || !ind.rvol20) {
+      return { name: "STRATEGY_C_MEAN_REVERSION", eligible: false, signal: "WAIT", failedConditions: ["Veri eksik"], reason: "Ortalamaya dönüş verisi eksik." };
+    }
+    const cur = ctx.curCandle || null;
+    const prev = ctx.prevCandle || null;
+    const rsi = ind.rsi14[idx], prevRsi = ind.rsi14[idx - 1];
+    const lo = ind.bb.lower[idx], prevLo = ind.bb.lower[idx - 1], up = ind.bb.upper[idx];
+    const adx1h = ind.adx14.adx[idx], rvol = ind.rvol20[idx];
+    const c = ind.closes[idx], prevC = ind.closes[idx - 1];
+    const regimeName = ctx.regimeName || "UNKNOWN";
+    const mtf = ctx.mtfDetails || {};
+    const adx4h = mtf["4h"] && isNum(mtf["4h"].adx) ? mtf["4h"].adx : null;
+    const dailyStrongBear = mtf["1d"] && mtf["1d"].available && mtf["1d"].strongBear;
+
+    if (dailyStrongBear || (trend && isNum(trend.score) && trend.score <= 35)) {
+      return { name: "STRATEGY_C_MEAN_REVERSION", eligible: false, signal: "WAIT", failedConditions: ["Güçlü düşüş trendi"], reason: "Güçlü günlük/genel düşüş trendinde ortalamaya dönüş engellendi." };
+    }
+    const fails = [];
+    if (regimeName !== "RANGE") fails.push(`Rejim RANGE değil (${regimeName}).`);
+    if (!isNum(adx1h) || adx1h > ANALYSIS_CONFIG.regime.rangeAdxMaximum) fails.push(`1H ADX (${round(adx1h, 1)}) > ${ANALYSIS_CONFIG.regime.rangeAdxMaximum}.`);
+    if (isNum(adx4h) && adx4h > ANALYSIS_CONFIG.regime.trendAdxMinimum) fails.push(`4H ADX (${round(adx4h, 1)}) > ${ANALYSIS_CONFIG.regime.trendAdxMinimum}.`);
+    if (!(isNum(prevRsi) && prevRsi <= 30 && isNum(rsi) && rsi > 30)) fails.push("RSI 30 altından yukarı kesmedi.");
+    if (!(isNum(prevLo) && isNum(lo) && prevC < prevLo && c >= lo)) fails.push("Fiyat Bollinger alt bandı dışından tekrar içine kapanmadı.");
+    if (cur && !(cur.close > cur.open)) fails.push("Güncel mum pozitif kapanmadı.");
+    if (!isNum(rvol) || rvol < vMin) fails.push(`RVOL (${round(rvol, 2)}) < ${vMin}.`);
+
+    const exitSetup = isNum(up) && c >= up && isNum(rsi) && rsi >= 68;
+    const ok = fails.length === 0;
     return {
       name: "STRATEGY_C_MEAN_REVERSION", eligible: true,
-      signal: buySetup ? "AL" : exitSetup ? "ÇIK" : "BEKLE",
-      score: buySetup ? 68 : exitSetup ? 32 : 50,
-      reason: buySetup ? "Yatay rejimde alt bant + RSI dönüş adayı." : exitSetup ? "Üst banda ulaşıldı (kâr realizasyonu adayı)." : "Bant uçlarına temas yok."
+      signal: ok ? "BUY" : exitSetup ? "SELL" : "WAIT",
+      score: ok ? 78 : exitSetup ? 30 : 45, failedConditions: fails,
+      reason: ok ? "Doğrulanmış RANGE rejiminde RSI 30 dönüş + BB içe kapanış + RVOL teyidi." : exitSetup ? "Üst bant ve yüksek RSI (kâr realizasyonu)." : fails.join(" ")
     };
   }
 };
 
 /* ============================================================================
-   10. MultiTimeframeEngine — Rol Tabanlı MTF (1d/4h/1h/15m, Min 200 Mum)
+   10. MultiTimeframeEngine — 1D Makro / 4H Trend / 1H Kurulum / 15M Giriş
    ============================================================================ */
 const MultiTimeframeEngine = {
-  MIN_BARS: 200,
+  MIN_BARS: ANALYSIS_CONFIG.minimumCandles["1h"],
   evaluate(mtfCandlesByTf, refCutoffMs, symbol = "SYM", source = "LIVE") {
     const details = {}, availList = [], missList = [], scores = [];
     for (const tf of TF_LIST) {
+      const minB = ANALYSIS_CONFIG.minimumCandles[tf] || 250;
       const raw = mtfCandlesByTf && mtfCandlesByTf[tf];
-      if (!Array.isArray(raw) || !raw.length) { missList.push(tf); details[tf] = { available: false, role: TF_ROLES[tf], reason: "Veri yok", barCount: 0 }; continue; }
+      if (!Array.isArray(raw) || !raw.length) {
+        missList.push(tf);
+        details[tf] = { available: false, role: TF_ROLES[tf], reason: "Veri yok", barCount: 0, requiredBars: minB };
+        continue;
+      }
       const causal = isNum(refCutoffMs) ? raw.filter((c) => c && isNum(c.closeTime) && c.closeTime <= refCutoffMs) : raw.slice();
       const val = DataValidationEngine.validate(causal, tf, { nowMs: isNum(refCutoffMs) ? refCutoffMs : MarketDataEngine.nowMs(), checkStale: false });
-      if (val.hasGaps || val.candles.length < this.MIN_BARS) {
+      if (val.hasGaps || val.candles.length < minB) {
         missList.push(tf);
-        details[tf] = { available: false, role: TF_ROLES[tf], reason: val.hasGaps ? `Boşluk (${val.gapCount})` : `Yetersiz mum (${val.candles.length}/${this.MIN_BARS})`, barCount: val.closedCount };
+        details[tf] = { available: false, role: TF_ROLES[tf], reason: val.hasGaps ? `Boşluk (${val.gapCount})` : `Yetersiz mum (${val.candles.length}/${minB})`, barCount: val.closedCount, requiredBars: minB };
         continue;
       }
       const ind = IndicatorEngine.computeAll(val.candles, symbol, tf, true, source);
       const last = val.candles.length - 1;
-      const st = MarketStructureEngine.analyze(val.candles, ind.atr14, 3, 3, last);
+      const bar = val.candles[last];
+      const st = MarketStructureEngine.analyze(val.candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars, last);
       const tr = TrendEngine.evaluate(ind, last, st);
       const mo = MomentumEngine.evaluate(ind, last, st);
       if (!tr.available || !mo.available) {
         missList.push(tf);
-        details[tf] = { available: false, role: TF_ROLES[tf], reason: "Trend/Mom zorunlu gösterge eksik", barCount: val.candles.length };
+        details[tf] = { available: false, role: TF_ROLES[tf], reason: "Trend/Mom zorunlu gösterge eksik", barCount: val.candles.length, requiredBars: minB };
         continue;
       }
+      const e20 = ind.ema20[last], e50 = ind.ema50[last], e200 = ind.ema200[last];
+      const prevE200 = last >= 10 ? ind.ema200[last - 10] : null;
+      const ema200Slope = (isNum(e200) && isNum(prevE200)) ? (e200 - prevE200) : null;
+      const adx = ind.adx14.adx[last], macdHist = ind.macd.hist[last];
+      const macroBull = isNum(e200) && isNum(e50) && bar.close > e200 && e50 > e200 && (!isNum(ema200Slope) || ema200Slope >= 0);
+      const strongBear = isNum(e200) && bar.close < e200 && isNum(adx) && adx >= ANALYSIS_CONFIG.regime.strongTrendAdx && e20 < e50;
+      const entryConfirmed = bar.close > bar.open && isNum(e20) && bar.close >= e20;
+
       const tfScore = round(tr.score * 0.60 + mo.score * 0.40, 1);
       availList.push(tf); scores.push(tfScore);
-      details[tf] = { available: true, role: TF_ROLES[tf], score: tfScore, barCount: val.candles.length, lastCloseTime: val.candles[last].closeTime, trendScore: tr.score, momentumScore: mo.score, structure: st.state, direction: tfScore >= 60 ? "Yukarı" : tfScore <= 40 ? "Aşağı" : "Karışık" };
+      details[tf] = {
+        available: true, role: TF_ROLES[tf], score: tfScore, barCount: val.candles.length, requiredBars: minB,
+        lastCloseTime: bar.closeTime, close: bar.close, ema20: e20, ema50: e50, ema200: e200, ema200Slope,
+        adx, macdHist, rsi: ind.rsi14[last], macroBull, strongBear, entryConfirmed,
+        trendScore: tr.score, momentumScore: mo.score, structure: st.state,
+        direction: tfScore >= 60 ? "Yukarı" : tfScore <= 40 ? "Aşağı" : "Karışık"
+      };
     }
     const complete = availList.length === TF_LIST.length;
     const avg = complete ? round(mean(scores), 1) : null;
     const bull = scores.filter((s) => s >= 60).length, bear = scores.filter((s) => s <= 40).length;
-    const counterTrendRisk = Boolean(details["1d"] && details["1d"].available && details["1d"].score <= 40 && details["1h"] && details["1h"].available && details["1h"].score >= 60);
+    const counterTrendRisk = Boolean(details["1d"] && details["1d"].available && details["1d"].strongBear && details["15m"] && details["15m"].available && details["15m"].score >= 55);
     return {
       available: complete, complete, score: avg,
       requiredIndicators: TF_LIST.slice(), availableIndicators: availList, missingIndicators: missList,
-      componentCoverage: round(availList.length / TF_LIST.length, 2), weight: DIRECTIONAL_WEIGHTS.mtf,
+      componentCoverage: round(availList.length / TF_LIST.length, 2), weight: ANALYSIS_CONFIG.scoreWeights.multiTimeframe,
       hasConflict: bull > 0 && bear > 0, counterTrendRisk,
       availableCount: availList.length, totalCount: 4,
       alignment: !complete ? "EKSİK" : bull >= 3 ? "Yukarı Uyum" : bear >= 3 ? "Aşağı Uyum" : "Karışık",
       details, positives: complete && bull >= 3 ? [`4/4 TF hazır; ${bull}/4 yukarı uyum.`] : [],
       negatives: complete && bear >= 3 ? [`4/4 TF hazır; ${bear}/4 aşağı uyum.`] : [],
-      notes: !complete ? [`MTF eksik (${availList.length}/4): ${missList.join(", ")}.`] : (counterTrendRisk ? ["1d ana trend aşağıyken 1h kurulumu yukarı (ters trend riski)."] : [])
+      notes: !complete ? [`MTF eksik (${availList.length}/4): ${missList.join(", ")}.`] : (counterTrendRisk ? ["Güçlü günlük düşüş trendinde 15M yükseliş AL sinyali olarak engellendi."] : [])
     };
   }
 };
 
 /* ============================================================================
-   11. BTCContextEngine — Ayrı Bağlam (Yön Puanına GİRMEZ)
+   11. BTCContextEngine — Altcoin AL Engelleyici Filtre ve Korelasyon
    ============================================================================ */
 const BTCContextEngine = {
   DISCLAIMER: "Korelasyon nedensellik anlamına gelmez.",
   classifyCorrelation(c) {
-    if (!isNum(c)) return "Hesaplanamadı";
+    if (!isNum(c)) return "UNKNOWN";
     if (c >= 0.6) return "Güçlü pozitif korelasyon";
     if (c >= 0.3) return "Orta pozitif korelasyon";
     if (c <= -0.6) return "Güçlü negatif korelasyon";
     if (c <= -0.3) return "Orta negatif korelasyon";
     return "Zayıf ilişki";
   },
-  evaluate(btcCandles, assetCandles, tf = "1h", refCutoffMs = null, assetSymbol = "SYM", source = "LIVE") {
+  evaluate(btcCandles, assetCandles, tf = "4h", refCutoffMs = null, assetSymbol = "SYM", source = "LIVE") {
     const isSelf = assetSymbol === "BTCUSDT";
-    if (!Array.isArray(btcCandles) || btcCandles.length < 105) return { available: false, inDirectionalScore: false, isSelf, tf, score: null, correlation: null, correlationLabel: "Hesaplanamadı", sampleCount: 0, btcTrend: "VERİ YOK", disclaimer: this.DISCLAIMER };
+    if (!Array.isArray(btcCandles) || btcCandles.length < 205) {
+      return {
+        available: false, inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext,
+        isSelf, tf, score: null, correlation: null, correlationLabel: "UNKNOWN", sampleCount: 0,
+        btcTrend: "UNKNOWN", blockingAltcoinBuy: false, blockReason: null, disclaimer: this.DISCLAIMER
+      };
+    }
     const btcF = isNum(refCutoffMs) ? btcCandles.filter((c) => c && c.closeTime <= refCutoffMs) : btcCandles.slice();
     const assetF = Array.isArray(assetCandles) ? (isNum(refCutoffMs) ? assetCandles.filter((c) => c && c.closeTime <= refCutoffMs) : assetCandles.slice()) : [];
     const bv = DataValidationEngine.validate(btcF, tf, { nowMs: isNum(refCutoffMs) ? refCutoffMs : MarketDataEngine.nowMs(), checkStale: false });
-    if (bv.hasGaps || bv.candles.length < 105) return { available: false, inDirectionalScore: false, isSelf, tf, score: null, correlation: null, correlationLabel: "Hesaplanamadı", sampleCount: 0, btcTrend: "VERİ HATALI", disclaimer: this.DISCLAIMER };
+    if (bv.hasGaps || bv.candles.length < 205) {
+      return {
+        available: false, inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext,
+        isSelf, tf, score: null, correlation: null, correlationLabel: "UNKNOWN", sampleCount: 0,
+        btcTrend: "UNKNOWN", blockingAltcoinBuy: false, blockReason: null, disclaimer: this.DISCLAIMER
+      };
+    }
     const bInd = IndicatorEngine.computeAll(bv.candles, "BTCUSDT", tf, true, source);
-    const bi = bv.candles.length - 1, bs = MarketStructureEngine.analyze(bv.candles, bInd.atr14, 3, 3, bi);
+    const bi = bv.candles.length - 1, bar = bv.candles[bi];
+    const bs = MarketStructureEngine.analyze(bv.candles, bInd.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars, bi);
     const bTr = TrendEngine.evaluate(bInd, bi, bs), bMo = MomentumEngine.evaluate(bInd, bi, bs);
+    const bReg = VolatilityRegimeEngine.evaluate(bInd, bi, bTr, bs, null);
+
     let corr = null, sampleCount = 0;
     if (isSelf) { corr = 1.0; sampleCount = Math.min(100, bv.candles.length - 1); }
     else if (assetF.length >= 101) {
-      const m = new Map(); for (let i = 1; i < bv.candles.length; i++) if (bv.candles[i - 1].close > 0) m.set(bv.candles[i].closeTime, bv.candles[i].close / bv.candles[i - 1].close - 1);
-      const rx = [], ry = []; for (let i = 1; i < assetF.length; i++) { const ct = assetF[i].closeTime, p = assetF[i - 1].close; if (p > 0 && m.has(ct)) { rx.push(assetF[i].close / p - 1); ry.push(m.get(ct)); } }
-      if (rx.length >= 100) { corr = round(pearsonCorr(rx.slice(-100), ry.slice(-100)), 3); sampleCount = 100; } else sampleCount = rx.length;
+      const m = new Map();
+      for (let i = 1; i < bv.candles.length; i++) if (bv.candles[i - 1].close > 0) m.set(bv.candles[i].closeTime, bv.candles[i].close / bv.candles[i - 1].close - 1);
+      const rx = [], ry = [];
+      for (let i = 1; i < assetF.length; i++) {
+        const ct = assetF[i].closeTime, p = assetF[i - 1].close;
+        if (p > 0 && m.has(ct)) { rx.push(assetF[i].close / p - 1); ry.push(m.get(ct)); }
+      }
+      if (rx.length >= 100) { corr = round(pearsonCorr(rx.slice(-100), ry.slice(-100)), 3); sampleCount = 100; }
+      else sampleCount = rx.length;
     }
-    const sc = (isNum(bTr.score) && isNum(bMo.score)) ? clamp(round(bTr.score * 0.65 + bMo.score * 0.35, 1), 0, 100) : null;
-    return { available: isNum(sc), inDirectionalScore: false, isSelf, tf, score: sc, correlation: corr, correlationLabel: isSelf ? "Özdeş (kendisiyle)" : this.classifyCorrelation(corr), sampleCount, btcTrend: isNum(bTr.score) ? (bTr.score >= 62 ? "Yukarı" : bTr.score <= 38 ? "Aşağı" : "Yatay") : "VERİ YETERSİZ", disclaimer: this.DISCLAIMER };
-  }
-};
 
-/* ============================================================================
-   12. TradePlanEngine — Net R:R, Maliyetler ve Yapısal SL/TP
-   ============================================================================ */
-const TradePlanEngine = {
-  build({ entry, atr, structure, feePct = 0.10, slipPct = 0.05, spreadPct = 0, minNetRR = 1.3 }) {
-    if (!isNum(entry) || entry <= 0 || !isNum(atr) || atr <= 0) return { valid: false, reason: "Giriş veya ATR eksik." };
-    const atrSl = entry - 1.5 * atr;
-    const pivotSl = structure && isNum(structure.nearestSupport) && structure.nearestSupport < entry ? structure.nearestSupport * 0.998 : atrSl;
-    const sl = Math.max(atrSl, pivotSl < entry ? pivotSl : atrSl);
-    const riskPerUnit = entry - sl;
-    if (riskPerUnit <= 0) return { valid: false, reason: "Geçersiz stop mesafesi." };
-    const tp1 = entry + 2.0 * riskPerUnit;
-    const tp2 = entry + 3.0 * riskPerUnit;
-    const costPct = (feePct + slipPct) * 2 / 100 + (isNum(spreadPct) ? spreadPct / 100 : 0);
-    const roundTripCost = entry * costPct;
-    const netReward1 = (tp1 - entry) - roundTripCost;
-    const netRisk = riskPerUnit + roundTripCost;
-    const netRR1 = netRisk > 0 ? netReward1 / netRisk : 0;
-    const netRR2 = netRisk > 0 ? ((tp2 - entry) - roundTripCost) / netRisk : 0;
+    const ema200 = bInd.ema200[bi], adx = bInd.adx14.adx[bi];
+    const strongDowntrend = isNum(ema200) && bar.close < ema200 && isNum(adx) && adx > ANALYSIS_CONFIG.regime.strongTrendAdx && (bInd.ema20[bi] < bInd.ema50[bi] || bs.state === "ASAGI_YAPI");
+    const extremeVol = bReg.volatilityState === "EXTREME";
+    const blockingAltcoinBuy = !isSelf && (strongDowntrend || extremeVol);
+    const blockReason = !isSelf
+      ? (strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
+      : null;
+
+    const sc = (isNum(bTr.score) && isNum(bMo.score)) ? clamp(round(bTr.score * 0.65 + bMo.score * 0.35, 1), 0, 100) : null;
     return {
-      valid: netRR1 >= minNetRR,
-      entry: round(entry, 6), stopLoss: round(sl, 6), tp1: round(tp1, 6), tp2: round(tp2, 6),
-      estCostPct: round(costPct * 100, 3), netRR1: round(netRR1, 2), netRR2: round(netRR2, 2),
-      reason: netRR1 >= minNetRR ? "Maliyet sonrası R:R kabul edilebilir." : `Maliyet sonrası net R:R (${fmtNum(netRR1, 2)}) alt sınırın (${minNetRR}) altında.`
+      available: isNum(sc), inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext,
+      isSelf, tf, score: sc,
+      ema20: bInd.ema20[bi], ema50: bInd.ema50[bi], ema200, adx, atrPercentile: bReg.percentile,
+      structure: bs.state, strongDowntrend, extremeVolatility: extremeVol,
+      blockingAltcoinBuy, blockReason,
+      correlation: corr, correlationLabel: isSelf ? "Özdeş (kendisiyle)" : this.classifyCorrelation(corr),
+      sampleCount,
+      btcTrend: strongDowntrend ? "Güçlü Aşağı" : isNum(bTr.score) ? (bTr.score >= 62 ? "Yukarı" : bTr.score <= 38 ? "Aşağı" : "Yatay") : "UNKNOWN",
+      disclaimer: this.DISCLAIMER
     };
   }
 };
 
 /* ============================================================================
-   13. SignalDecisionEngine — Spot-Only (AL / TUT / AZALT / ÇIK / BEKLE)
+   12. TradePlanEngine — Kesin Formül: 1.50–2.50 ATR Stop, 1.50R/2.50R, Net R:R >= 1.80
+   ============================================================================ */
+const TradePlanEngine = {
+  build({ entry, atr, structure, feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps, slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps, spreadBps = 0, minNetRR = ANALYSIS_CONFIG.tradePlan.minimumNetRewardRisk, exchangeInfo = null }) {
+    const tpCfg = ANALYSIS_CONFIG.tradePlan;
+    if (!isNum(entry) || entry <= 0 || !isNum(atr) || atr <= 0) {
+      return { valid: false, reason: "Giriş veya ATR eksik." };
+    }
+    const minStopDist = tpCfg.minimumStopAtr * atr;
+    const maxStopDist = tpCfg.maximumStopAtr * atr;
+    const swingLow = structure && isNum(structure.nearestSupport) && structure.nearestSupport < entry
+      ? structure.nearestSupport
+      : (structure && Array.isArray(structure.lows) && structure.lows.length ? structure.lows[structure.lows.length - 1].price : null);
+
+    let stopDistance = minStopDist;
+    if (isNum(swingLow) && swingLow < entry) {
+      const structStop = entry - (swingLow - tpCfg.structureBufferAtr * atr);
+      stopDistance = Math.max(minStopDist, structStop);
+    }
+    if (stopDistance > maxStopDist) {
+      return {
+        valid: false, entry: round(entry, 6), stopLoss: round(entry - stopDistance, 6),
+        stopAtrMult: round(stopDistance / atr, 2),
+        reason: `Stop mesafesi (${round(stopDistance / atr, 2)} ATR) maksimum ${tpCfg.maximumStopAtr} ATR sınırını aşıyor.`
+      };
+    }
+
+    let rEntry = entry;
+    let sl = entry - stopDistance;
+    const riskPerUnit = rEntry - sl;
+    if (riskPerUnit <= 0) return { valid: false, reason: "Geçersiz stop mesafesi." };
+
+    let tp1 = rEntry + tpCfg.takeProfit1R * riskPerUnit;
+    let tp2 = rEntry + tpCfg.takeProfit2R * riskPerUnit;
+
+    if (exchangeInfo && isNum(exchangeInfo.tickSize) && exchangeInfo.tickSize > 0) {
+      const ts = exchangeInfo.tickSize;
+      rEntry = round(Math.round(rEntry / ts) * ts, 8);
+      sl = round(Math.floor(sl / ts) * ts, 8);
+      tp1 = round(Math.floor(tp1 / ts) * ts, 8);
+      tp2 = round(Math.floor(tp2 / ts) * ts, 8);
+      if (sl >= rEntry) return { valid: false, reason: "tickSize yuvarlaması sonrası stop geçersizleşti." };
+    }
+
+    const rpuFinal = rEntry - sl;
+    const buyCostRate = (feeBps + slipBps) / 10000;
+    const sellCostRate = (feeBps + slipBps) / 10000;
+    const spreadRate = (isNum(spreadBps) ? spreadBps : 0) / 10000;
+    const estimatedPerUnitCosts = rEntry * (buyCostRate + sellCostRate + spreadRate);
+
+    // Başa baş stop (TP1 sonrası kalan %50 için toplam maliyeti karşılar)
+    const breakEvenStop = rEntry + estimatedPerUnitCosts;
+
+    // Ağırlıklı brüt getiri (%50 TP1 + %50 TP2)
+    const blendedGrossReward = (tp1 - rEntry) * (tpCfg.takeProfit1ClosePercent / 100) + (tp2 - rEntry) * (tpCfg.takeProfit2ClosePercent / 100);
+    const netRewardBlended = blendedGrossReward - estimatedPerUnitCosts;
+    const netReward1 = (tp1 - rEntry) - estimatedPerUnitCosts;
+    const netReward2 = (tp2 - rEntry) - estimatedPerUnitCosts;
+    const netRisk = rpuFinal + estimatedPerUnitCosts;
+    const netRR = netRisk > 0 ? netRewardBlended / netRisk : 0;
+    const netRR1 = netRisk > 0 ? netReward1 / netRisk : 0;
+    const netRR2 = netRisk > 0 ? netReward2 / netRisk : 0;
+
+    return {
+      valid: netRR >= minNetRR,
+      entry: round(rEntry, 6), stopLoss: round(sl, 6),
+      stopAtrMult: round(rpuFinal / atr, 2),
+      breakEvenStop: round(breakEvenStop, 6),
+      tp1: round(tp1, 6), tp2: round(tp2, 6),
+      tp1ClosePct: tpCfg.takeProfit1ClosePercent, tp2ClosePct: tpCfg.takeProfit2ClosePercent,
+      estimatedPerUnitCosts: round(estimatedPerUnitCosts, 6),
+      estCostPct: round((buyCostRate + sellCostRate + spreadRate) * 100, 3),
+      netRR: round(netRR, 2), netRR1: round(netRR1, 2), netRR2: round(netRR2, 2),
+      minNetRR,
+      reason: netRR >= minNetRR
+        ? `Maliyet sonrası net R:R (${fmtNum(netRR, 2)}) >= ${minNetRR}.`
+        : `Maliyet sonrası net R:R (${fmtNum(netRR, 2)}) alt sınırın (${minNetRR}) altında.`
+    };
+  }
+};
+
+/* ============================================================================
+   13. SignalDecisionEngine — 8 Bileşen (Toplam=100) + 9 Zorunlu Karar Kapısı
    ============================================================================ */
 const SignalDecisionEngine = {
   evaluateAtIndex(opts) {
     const {
       symbol = "BTCUSDT", tf = "1h", candles, indicators, idx,
       validation = null, mtfResult = null, btcResult = null, liquidity = null,
-      feePct = 0.10, slipPct = 0.05, isDemo = false
+      accountEquity = 10000, openPositions = 0, totalOpenRiskPct = 0,
+      dailyLossPct = 0, weeklyLossPct = 0, exchangeInfo = null,
+      feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
+      slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
+      isDemo = false, nowMs = null
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
     const ind = indicators || IndicatorEngine.computeAll(candles, symbol, tf, true, source);
-    const i = isNum(idx) ? idx : candles.length - 1, cur = candles[i];
-    if (!cur) return { engineVersion: ENGINE_VERSION, symbol, tf, isDemo, source, decision: "EKSİK VERİ", conditionLabel: "EKSİK VERİ — KARAR VERİLEMEZ", cssClass: "NA", validForDecision: false, score: null, provisionalScore: null };
+    const i = isNum(idx) ? idx : candles.length - 1, cur = candles[i], prev = i > 0 ? candles[i - 1] : null;
+    if (!cur) {
+      return { engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source, action: "WAIT", decision: "EKSİK VERİ", conditionLabel: "EKSİK VERİ — KARAR VERİLEMEZ", cssClass: "NA", validForDecision: false, qualityScore: null, score: null, provisionalScore: null };
+    }
 
-    const structure = MarketStructureEngine.analyze(candles, ind.atr14, 3, 3, i);
+    const structure = MarketStructureEngine.analyze(candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars, i);
     const trend = TrendEngine.evaluate(ind, i, structure);
     const momentum = MomentumEngine.evaluate(ind, i, structure);
     const volume = VolumeEngine.evaluate(ind, i, liquidity);
-    const regimeObj = VolatilityRegimeEngine.evaluate(ind, i, trend, structure, liquidity);
-    const mtf = mtfResult || { available: false, complete: false, score: null, availableCount: 0, totalCount: 4, alignment: "EKSİK", weight: 20, missingIndicators: TF_LIST.slice(), details: {}, notes: ["MTF bağlamı eksik."] };
-    const btc = btcResult || { available: false, inDirectionalScore: false, isSelf: symbol === "BTCUSDT", tf, score: null, correlation: null, correlationLabel: "Hesaplanamadı", sampleCount: 0, btcTrend: "VERİ YOK", disclaimer: BTCContextEngine.DISCLAIMER };
+    const liqEval = LiquidityEngine.evaluate(symbol, liquidity, null, nowMs);
+    const regimeObj = VolatilityRegimeEngine.evaluate(ind, i, trend, structure, liqEval);
+    const mtf = mtfResult || { available: false, complete: false, score: null, availableCount: 0, totalCount: 4, alignment: "EKSİK", weight: ANALYSIS_CONFIG.scoreWeights.multiTimeframe, missingIndicators: TF_LIST.slice(), details: {}, notes: ["MTF bağlamı eksik."] };
+    const btc = btcResult || { available: false, inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext, isSelf: symbol === "BTCUSDT", tf: "4h", score: null, correlation: null, correlationLabel: "UNKNOWN", sampleCount: 0, btcTrend: "UNKNOWN", blockingAltcoinBuy: false, blockReason: null, disclaimer: BTCContextEngine.DISCLAIMER };
 
-    const stratA = StrategyEngine.trendFollowing(ind, i, trend, momentum, volume, structure);
-    const stratB = StrategyEngine.breakoutTrading(candles, ind, i, structure, volume);
-    const stratC = StrategyEngine.meanReversion(ind, i, trend, structure);
+    const stratCtx = { curCandle: cur, prevCandle: prev, mtfDetails: mtf.details || {}, regimeName: regimeObj.regime };
+    const stratA = StrategyEngine.trendFollowing(ind, i, trend, momentum, volume, structure, stratCtx);
+    const stratB = StrategyEngine.breakoutTrading(candles, ind, i, structure, volume, stratCtx);
+    const stratC = StrategyEngine.meanReversion(ind, i, trend, structure, stratCtx);
     const strategies = { STRATEGY_A_TREND: stratA, STRATEGY_B_BREAKOUT: stratB, STRATEGY_C_MEAN_REVERSION: stratC };
     const activeStrategy = strategies[regimeObj.recommendedStrategy] || null;
 
-    const dirMods = { trend, momentum, volume, mtf };
-    let provW = 0, provS = 0, strictW = 0, strictS = 0; const missingModules = [];
-    for (const k of Object.keys(dirMods)) {
-      const m = dirMods[k];
-      if (isNum(m.score)) { provW += m.weight; provS += m.score * m.weight; }
-      if (m.available && isNum(m.score)) { strictW += m.weight; strictS += m.score * m.weight; } else missingModules.push(k.toUpperCase());
+    // 8 Bileşenli Ağırlıklı Kalite Puanı (Toplam = 100)
+    const w = ANALYSIS_CONFIG.scoreWeights;
+    const structScore = structure.state === "YUKARI_YAPI" ? 85 : structure.state === "ASAGI_YAPI" ? 20 : structure.state === "YATAY_YAPI" ? 50 : null;
+    const components = [
+      { key: "trend", weight: w.trend, available: trend.available, score: trend.score },
+      { key: "marketStructure", weight: w.marketStructure, available: isNum(structScore), score: structScore },
+      { key: "momentum", weight: w.momentum, available: momentum.available, score: momentum.score },
+      { key: "volume", weight: w.volume, available: volume.available, score: volume.score },
+      { key: "multiTimeframe", weight: w.multiTimeframe, available: mtf.available, score: mtf.score },
+      { key: "btcContext", weight: w.btcContext, available: btc.available, score: btc.score },
+      { key: "marketRegime", weight: w.marketRegime, available: regimeObj.available, score: regimeObj.score },
+      { key: "liquidity", weight: w.liquidity, available: liqEval.available, score: liqEval.score }
+    ];
+    let provW = 0, provS = 0, strictW = 0, strictS = 0;
+    const missingModules = [];
+    for (const c of components) {
+      if (isNum(c.score)) { provW += c.weight; provS += c.score * c.weight; }
+      if (c.available && isNum(c.score)) { strictW += c.weight; strictS += c.score * c.weight; }
+      else missingModules.push(c.key.toUpperCase());
     }
     const provisionalScore = provW > 0 ? round(provS / provW, 1) : null;
     const coveragePct = round(strictW, 1);
-    const valBlock = validation && !validation.usableForScoring;
-    const spreadPct = liquidity && isNum(liquidity.spreadPct) ? liquidity.spreadPct : 0;
-    const highRiskBlocked = regimeObj.regime === "High Volatility / High Risk" || regimeObj.regime === "Low Liquidity / Unstable Market" || spreadPct > 0.35;
-    const validForDecision = !valBlock && missingModules.length === 0;
+    const qualityScore = missingModules.length === 0 ? round(strictS / 100, 1) : provisionalScore;
 
-    const tradePlan = TradePlanEngine.build({ entry: cur.close, atr: ind.atr14[i], structure, feePct, slipPct, spreadPct, minNetRR: 1.3 });
-    let decision = "EKSİK VERİ", conditionLabel = "EKSİK VERİ — KARAR VERİLEMEZ", cssClass = "NA";
-    const finalScore = validForDecision ? round(strictS / 100, 1) : null;
+    const tradePlan = TradePlanEngine.build({
+      entry: cur.close, atr: ind.atr14[i], structure, feeBps, slipBps,
+      spreadBps: liqEval.available ? liqEval.spreadBps : 0,
+      minNetRR: ANALYSIS_CONFIG.tradePlan.minimumNetRewardRisk, exchangeInfo
+    });
 
-    if (validForDecision) {
-      if (highRiskBlocked) {
-        decision = "BEKLE"; conditionLabel = "BEKLE (Yüksek Risk / Likidite)"; cssClass = "BEKLE";
-      } else if (activeStrategy && activeStrategy.signal === "AL" && tradePlan.valid && !mtf.counterTrendRisk) {
-        decision = "AL"; conditionLabel = "AL (Spot Long)"; cssClass = "AL";
-      } else if (activeStrategy && activeStrategy.signal === "ÇIK") {
-        decision = "ÇIK"; conditionLabel = "ÇIK / RİSK AZALT (Spot)"; cssClass = "SAT";
-      } else if (finalScore >= 58 && tradePlan.valid) {
-        decision = "TUT"; conditionLabel = "TUT / İZLE (Spot)"; cssClass = "BEKLE";
-      } else if (finalScore <= 38) {
-        decision = "AZALT"; conditionLabel = "AZALT (Spot Savunma)"; cssClass = "SAT";
-      } else {
-        decision = "BEKLE"; conditionLabel = "GEÇERLİ BEKLE / NÖTR"; cssClass = "BEKLE";
-      }
+    const riskCheck = tradePlan.valid
+      ? RiskEngine.calc({
+          balance: accountEquity, riskPct: ANALYSIS_CONFIG.risk.baseRiskPercent,
+          entry: tradePlan.entry, stop: tradePlan.stopLoss, tp1: tradePlan.tp1,
+          mode: "spot", feePct: feeBps / 100, slipPct: slipBps / 100,
+          spreadPct: liqEval.available ? liqEval.spreadPct : 0,
+          exchangeInfo, dailyLossPct, weeklyLossPct,
+          openPositions, totalOpenRiskPct
+        })
+      : { ok: false, error: tradePlan.reason };
+
+    // 9 ZORUNLU KAPI
+    const gates = {
+      dataSufficientAndFresh: Boolean((!validation || validation.usableForScoring) && candles.length >= (ANALYSIS_CONFIG.minimumCandles[tf] || 250)),
+      candlesClosed: Boolean(!validation || validation.openRemoved >= 0),
+      regimeKnown: regimeObj.regime !== "UNKNOWN" && regimeObj.regime !== "EXTREME_VOLATILITY",
+      liquidityOk: liqEval.ok,
+      netRrOk: Boolean(tradePlan.valid && tradePlan.netRR >= ANALYSIS_CONFIG.tradePlan.minimumNetRewardRisk),
+      stopAndQtyValid: Boolean(tradePlan.valid && riskCheck.ok),
+      riskLimitsOk: Boolean(dailyLossPct < ANALYSIS_CONFIG.risk.dailyLossLimitPercent && weeklyLossPct < ANALYSIS_CONFIG.risk.weeklyLossLimitPercent && openPositions < ANALYSIS_CONFIG.risk.maximumOpenPositions && totalOpenRiskPct + ANALYSIS_CONFIG.risk.baseRiskPercent <= ANALYSIS_CONFIG.risk.maximumTotalOpenRiskPercent),
+      strategyConditionsMet: Boolean(activeStrategy && activeStrategy.eligible && activeStrategy.signal === "BUY"),
+      btcAndMtfClear: Boolean(!btc.blockingAltcoinBuy && !mtf.counterTrendRisk && mtf.complete)
+    };
+    const gateLabels = {
+      dataSufficientAndFresh: "1. Mum verisi yeterli ve güncel değil",
+      candlesClosed: "2. Mumlar kapanmamış",
+      regimeKnown: `3. Piyasa rejimi uygun değil (${regimeObj.regime})`,
+      liquidityOk: `4. Spread/likidite başarısız (${liqEval.reason})`,
+      netRrOk: `5. Net R:R >= ${ANALYSIS_CONFIG.tradePlan.minimumNetRewardRisk} değil (${tradePlan.netRR ?? "yok"})`,
+      stopAndQtyValid: `6. Stop veya pozisyon miktarı geçersiz (${riskCheck.error || "bilinmiyor"})`,
+      riskLimitsOk: "7. Risk limitleri aşıldı (günlük/haftalık/açık risk/pozisyon)",
+      strategyConditionsMet: "8. Aktif strateji şartları sağlanmadı",
+      btcAndMtfClear: `9. BTC veya MTF engelleyici risk (${btc.blockReason || (mtf.counterTrendRisk ? "ters trend" : "MTF eksik")})`
+    };
+    const failedGates = Object.keys(gates).filter((k) => !gates[k]).map((k) => gateLabels[k]);
+    const allGatesPassed = failedGates.length === 0;
+    const validForDecision = gates.dataSufficientAndFresh && missingModules.length === 0;
+
+    let action = "WAIT", decision = "BEKLE", conditionLabel = "BEKLE", cssClass = "BEKLE";
+    if (!gates.dataSufficientAndFresh) {
+      action = "WAIT"; decision = "EKSİK VERİ"; conditionLabel = "EKSİK VERİ — KARAR VERİLEMEZ"; cssClass = "NA";
+    } else if (allGatesPassed && qualityScore >= ANALYSIS_CONFIG.signalThresholds.strongBuy) {
+      action = "BUY"; decision = "GÜÇLÜ AL"; conditionLabel = "Güçlü AL adayı (Spot Long)"; cssClass = "AL";
+    } else if (allGatesPassed && qualityScore >= ANALYSIS_CONFIG.signalThresholds.buy) {
+      action = "BUY"; decision = "AL"; conditionLabel = "AL adayı (Spot Long)"; cssClass = "AL";
+    } else if (activeStrategy && activeStrategy.signal === "SELL") {
+      action = "SELL"; decision = "ÇIK"; conditionLabel = "SELL (Açık Spot Pozisyonunu Azalt/Kapat)"; cssClass = "SAT";
+    } else if (qualityScore >= ANALYSIS_CONFIG.signalThresholds.watch) {
+      action = "WAIT"; decision = "İZLE"; conditionLabel = "İZLE / teyit bekle"; cssClass = "BEKLE";
+    } else {
+      action = "WAIT"; decision = "BEKLE"; conditionLabel = "BEKLE"; cssClass = "BEKLE";
     }
 
     const positives = [].concat(trend.positives || [], momentum.positives || [], volume.positives || [], mtf.positives || []);
     const negatives = [].concat(trend.negatives || [], momentum.negatives || [], volume.negatives || [], mtf.negatives || []);
     const notes = [].concat(trend.notes || [], momentum.notes || [], volume.notes || [], mtf.notes || []);
-    const invalidators = [];
+    const invalidators = failedGates.slice();
     if (tradePlan.stopLoss && cur.close > tradePlan.stopLoss) invalidators.push(`Fiyat Stop-Loss (${fmtPrice(tradePlan.stopLoss)}) altında kapanırsa plan geçersizleşir.`);
-    if (missingModules.length) invalidators.push(`Eksik modüller: ${missingModules.join(", ")}.`);
 
     return {
       engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source,
-      marketMode: "SPOT_ONLY", timestamp: cur.closeTime, price: cur.close,
-      decision, validDecision: validForDecision ? decision : null, status: decision, conditionLabel, cssClass,
-      score: finalScore, provisionalScore, coveragePct, validForDecision, missingModules,
+      marketMode: "SPOT_ONLY", timestamp: cur.closeTime, lastDataTime: cur.closeTime, price: cur.close,
+      action, decision, validDecision: validForDecision ? decision : null, status: decision,
+      conditionLabel, cssClass,
+      qualityScore, score: validForDecision ? qualityScore : null, provisionalScore, coveragePct,
+      validForDecision, missingModules,
+      gates, failedGates,
+      strategyName: activeStrategy ? activeStrategy.name : "NONE",
+      marketRegime: regimeObj.regime,
+      trendDirection: trend.direction || (isNum(trend.score) ? (trend.score >= 60 ? "Yukarı" : trend.score <= 40 ? "Aşağı" : "Yatay") : "UNKNOWN"),
+      marketStructure: structure.state,
+      momentum: momentum.score,
+      rvol: ind.rvol20[i],
+      mtfAlignment: mtf.alignment,
+      btcRisk: btc.blockingAltcoinBuy ? "ENGELLEYİCİ" : btc.btcTrend,
+      spreadAndLiquidity: liqEval,
+      entryPrice: tradePlan.entry || null,
+      stopLoss: tradePlan.stopLoss || null,
+      tp1: tradePlan.tp1 || null,
+      tp2: tradePlan.tp2 || null,
+      netRR: tradePlan.netRR || null,
+      positionSize: riskCheck.ok ? riskCheck.qty : null,
+      riskPercent: riskCheck.ok ? ANALYSIS_CONFIG.risk.baseRiskPercent : null,
       regime: regimeObj, activeStrategy: activeStrategy ? activeStrategy.name : "NONE", strategies,
-      tradePlan, liquidity: liquidity || null,
-      modules: { trend, momentum, volume, mtf, volatility: regimeObj, btc },
+      tradePlan, riskCheck, liquidity: liqEval,
+      modules: { trend, momentum, volume, mtf, volatility: regimeObj, btc, liquidity: liqEval },
       structure, indicatorsSnapshot: {
         ema20: ind.ema20[i], ema50: ind.ema50[i], ema100: ind.ema100[i], ema200: ind.ema200[i],
         rsi14: ind.rsi14[i], roc12: ind.roc12[i], macd: ind.macd.macd[i], macdSignal: ind.macd.signal[i], macdHist: ind.macd.hist[i],
@@ -1686,49 +2200,79 @@ const SignalDecisionEngine = {
         bbUpper: ind.bb.upper[i], bbMid: ind.bb.mid[i], bbLower: ind.bb.lower[i], bbBandwidth: ind.bb.bandwidth[i],
         vwap: ind.vwap[i], stochK: ind.stoch.k[i], stochD: ind.stoch.d[i], obv: ind.obv.values[i], obvNormSlope: ind.obv.normSlope[i], mfi14: ind.mfi14[i], rvol20: ind.rvol20[i]
       },
-      why: validForDecision ? `${conditionLabel} · Strateji: ${activeStrategy ? activeStrategy.name : "Yok"} · Rejim: ${regimeObj.regime}. Teknik puan kazanma olasılığı değildir.` : `Eksik veri nedeniyle kesin karar verilmedi (${missingModules.join(", ")}).`,
+      reasons: positives.concat(activeStrategy ? [activeStrategy.reason] : []),
+      why: allGatesPassed
+        ? `${conditionLabel} · Puan: ${qualityScore}/100 (kazanma olasılığı değildir) · Strateji: ${activeStrategy ? activeStrategy.name : "Yok"}.`
+        : `${conditionLabel} · Engellenen kapı sayısı: ${failedGates.length}. Teknik puan kazanma olasılığı değildir.`,
       positives, negatives, notes, invalidators, validation
     };
   },
 
   analyze(params) {
-    const { symbol, tf = "1h", rawCandles, mtfByTf = null, btcCandles = null, liquidity = null, nowMs = null, isDemo = false, checkStale = true, feePct = 0.10, slipPct = 0.05 } = params;
+    const {
+      symbol, tf = "1h", rawCandles, mtfByTf = null, btcCandles = null, liquidity = null,
+      nowMs = null, isDemo = false, checkStale = true,
+      feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
+      slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
+      accountEquity = 10000, openPositions = 0, totalOpenRiskPct = 0,
+      dailyLossPct = 0, weeklyLossPct = 0, exchangeInfo = null
+    } = params;
     const source = isDemo ? "DEMO" : "LIVE";
     const val = DataValidationEngine.validate(rawCandles, tf, { nowMs: isNum(nowMs) ? nowMs : MarketDataEngine.nowMs(), checkStale });
     if (!val.valid || val.candles.length < 30) {
-      return { engineVersion: ENGINE_VERSION, symbol, tf, isDemo, source, decision: "EKSİK VERİ", validDecision: null, status: "EKSİK VERİ", conditionLabel: "EKSİK VERİ — KARAR VERİLEMEZ", cssClass: "NA", validForDecision: false, score: null, provisionalScore: null, coveragePct: 0, validation: val, modules: {}, positives: [], negatives: val.errors, notes: val.warnings, invalidators: ["Veri yetersiz."] };
+      return { engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source, action: "WAIT", decision: "EKSİK VERİ", validDecision: null, status: "EKSİK VERİ", conditionLabel: "EKSİK VERİ — KARAR VERİLEMEZ", cssClass: "NA", validForDecision: false, qualityScore: null, score: null, provisionalScore: null, coveragePct: 0, validation: val, modules: {}, positives: [], negatives: val.errors, notes: val.warnings, failedGates: ["1. Mum verisi yeterli ve güncel değil"], invalidators: ["Veri yetersiz."] };
     }
     const refCutoff = val.candles[val.candles.length - 1].closeTime;
     const ind = IndicatorEngine.computeAll(val.candles, symbol, tf, true, source);
     const mtfRes = mtfByTf ? MultiTimeframeEngine.evaluate(mtfByTf, refCutoff, symbol, source) : null;
     const btcSrc = symbol === "BTCUSDT" ? val.candles : btcCandles;
-    const btcRes = btcSrc ? BTCContextEngine.evaluate(btcSrc, val.candles, tf, refCutoff, symbol, source) : null;
-    return this.evaluateAtIndex({ symbol, tf, candles: val.candles, indicators: ind, idx: val.candles.length - 1, validation: val, mtfResult: mtfRes, btcResult: btcRes, liquidity, feePct, slipPct, isDemo });
+    const btcRes = btcSrc ? BTCContextEngine.evaluate(btcSrc, val.candles, "4h", refCutoff, symbol, source) : null;
+    return this.evaluateAtIndex({
+      symbol, tf, candles: val.candles, indicators: ind, idx: val.candles.length - 1,
+      validation: val, mtfResult: mtfRes, btcResult: btcRes, liquidity,
+      accountEquity, openPositions, totalOpenRiskPct, dailyLossPct, weeklyLossPct,
+      exchangeInfo, feeBps, slipBps, isDemo, nowMs
+    });
   }
 };
 
 /* ============================================================================
-   14. RiskEngine — DÜZELTİLDİ: Spot SHORT Engelli + ExchangeInfo Kuralları
+   14. RiskEngine — Merkezi Limitler (%0.50 / %1.00 / %2.00 / %5.00 / %1.50 / 3 Pos)
    ============================================================================ */
 const RiskEngine = {
-  calc({ balance = 1000, riskPct = 1, entry = 100, stop = 98, tp1 = 104, mode = "spot", feePct = 0.10, slipPct = 0.05, spreadPct = 0, exchangeInfo = null, dailyLossPct = 0, maxDailyLossPct = 3 }) {
+  calc({
+    balance = 10000, riskPct = ANALYSIS_CONFIG.risk.baseRiskPercent,
+    entry = 100, stop = 98, tp1 = 104, mode = "spot",
+    feePct = ANALYSIS_CONFIG.execution.defaultTakerFeeBps / 100,
+    slipPct = ANALYSIS_CONFIG.execution.defaultSlippageBps / 100,
+    spreadPct = 0, exchangeInfo = null,
+    dailyLossPct = 0, maxDailyLossPct = ANALYSIS_CONFIG.risk.dailyLossLimitPercent,
+    weeklyLossPct = 0, maxWeeklyLossPct = ANALYSIS_CONFIG.risk.weeklyLossLimitPercent,
+    openPositions = 0, maxOpenPositions = ANALYSIS_CONFIG.risk.maximumOpenPositions,
+    totalOpenRiskPct = 0, maxTotalOpenRiskPct = ANALYSIS_CONFIG.risk.maximumTotalOpenRiskPercent
+  }) {
     if (mode !== "spot") return { ok: false, error: "Bu terminal yalnızca Spot işlem simülasyonunu destekler; vadeli/SHORT devre dışıdır." };
     if (!isNum(balance) || balance <= 0) return { ok: false, error: "Bakiye sıfırdan büyük olmalı." };
-    if (!isNum(riskPct) || riskPct <= 0 || riskPct > 100) return { ok: false, error: "Risk yüzdesi 0–100 aralığında olmalı." };
+    if (!isNum(riskPct) || riskPct <= 0) return { ok: false, error: "Risk yüzdesi sıfırdan büyük olmalı." };
+    if (riskPct > ANALYSIS_CONFIG.risk.maximumRiskPercent) return { ok: false, error: `İşlem başına risk mutlak üst sınırı (%${ANALYSIS_CONFIG.risk.maximumRiskPercent}) aşılamaz.` };
     if (!isNum(entry) || entry <= 0 || !isNum(stop) || stop <= 0) return { ok: false, error: "Giriş ve stop fiyatı pozitif olmalı." };
     if (stop >= entry) return { ok: false, error: "Spot piyasada SHORT pozisyon açılamaz. Stop fiyatı girişin altında olmalıdır." };
     if (isNum(tp1) && tp1 <= entry) return { ok: false, error: "Spot LONG için TP1 giriş fiyatının üstünde olmalıdır." };
     if (dailyLossPct >= maxDailyLossPct) return { ok: false, error: `Günlük kayıp limiti (%${maxDailyLossPct}) aşıldı; yeni pozisyon engellendi.` };
+    if (weeklyLossPct >= maxWeeklyLossPct) return { ok: false, error: `Haftalık kayıp limiti (%${maxWeeklyLossPct}) aşıldı; yeni işlemler durduruldu.` };
+    if (openPositions >= maxOpenPositions) return { ok: false, error: `Maksimum açık pozisyon sayısı (${maxOpenPositions}) doldu.` };
+    if (totalOpenRiskPct + riskPct > maxTotalOpenRiskPct) return { ok: false, error: `Toplam açık pozisyon riski (%${round(totalOpenRiskPct + riskPct, 2)}) sınırı (%${maxTotalOpenRiskPct}) aşıyor.` };
 
     const feeRate = feePct / 100, slipRate = slipPct / 100, sprRate = (isNum(spreadPct) ? spreadPct : 0) / 100;
     const rtCost = (feeRate + slipRate) * 2 + sprRate;
-    const stopDistPct = (entry - stop) / entry;
+    const perUnitCost = entry * rtCost;
+    const stopDist = entry - stop;
     const plannedRisk = balance * (riskPct / 100);
-    const rawNotional = plannedRisk / (stopDistPct + rtCost);
-    const maxSpotNotional = balance / (1 + feeRate + slipRate);
-    const cappedByBalance = rawNotional > maxSpotNotional;
-    let notional = Math.min(rawNotional, maxSpotNotional);
-    let qty = notional / entry;
+    let qty = plannedRisk / (stopDist + perUnitCost);
+    const maxSpotQty = (balance / (1 + feeRate + slipRate)) / entry;
+    const cappedByBalance = qty > maxSpotQty;
+    qty = Math.min(qty, maxSpotQty);
+    let notional = qty * entry;
 
     let minNotionalOk = true, marketStatusOk = true;
     if (exchangeInfo) {
@@ -1743,14 +2287,15 @@ const RiskEngine = {
 
     const totalCashRequired = notional * (1 + feeRate + slipRate);
     const estTotalCost = notional * rtCost;
-    const actualRisk = notional * (stopDistPct + rtCost);
+    const actualRisk = qty * (stopDist + perUnitCost);
     const netReward1 = isNum(tp1) ? (tp1 - entry) * qty - estTotalCost : null;
     const netRR1 = isNum(netReward1) && actualRisk > 0 ? netReward1 / actualRisk : null;
 
     return {
       ok: true, mode: "spot", direction: "LONG",
       plannedRisk: round(plannedRisk, 2), actualRisk: round(actualRisk, 2),
-      cappedByBalance, stopDistPct: round(stopDistPct * 100, 2),
+      riskPctUsed: riskPct,
+      cappedByBalance, stopDistPct: round((stopDist / entry) * 100, 2),
       notionalAdj: round(notional, 2), totalCashRequired: round(totalCashRequired, 2),
       qty: round(qty, 6), estTotalCost: round(estTotalCost, 2), netRR1: round(netRR1, 2)
     };
@@ -1758,22 +2303,42 @@ const RiskEngine = {
 };
 
 /* ============================================================================
-   15. BacktestEngine — Event-Time Equity, MTF Warmup, 19 Metrik
+   15. BacktestEngine — Parçalı TP1/TP2 + BE + MFE/MAE + Bootstrap CI + 60/20/20
    ============================================================================ */
 const BacktestEngine = {
+  _seededBootstrapCI(values, iterations = 200, seed = 42) {
+    if (!Array.isArray(values) || values.length < 2) return null;
+    let s = seed >>> 0;
+    const rand = () => { s = (1664525 * s + 1013904223) >>> 0; return s / 4294967296; };
+    const means = [];
+    for (let k = 0; k < iterations; k++) {
+      let sum = 0;
+      for (let i = 0; i < values.length; i++) sum += values[Math.floor(rand() * values.length)];
+      means.push(sum / values.length);
+    }
+    means.sort((a, b) => a - b);
+    const lo = means[Math.floor(0.025 * iterations)];
+    const hi = means[Math.floor(0.975 * iterations)];
+    return { low: round(lo, 2), high: round(hi, 2), iterations };
+  },
+
   run(opts) {
     const {
       symbol = "BTCUSDT", tf = "1h", rawCandles, mtfByTf = null, btcCandles = null,
-      initialCapital = 10000, riskPct = 1, feePct = 0.10, slippagePct = 0.05, spreadPct = 0.02,
+      initialCapital = 10000, riskPct = ANALYSIS_CONFIG.risk.baseRiskPercent,
+      feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
+      slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
+      spreadBps = 2,
       isDemo = false, nowMs = null
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
+    const minBars = ANALYSIS_CONFIG.minimumCandles[tf] || 250;
     const val = DataValidationEngine.validate(rawCandles, tf, { nowMs: isNum(nowMs) ? nowMs : MarketDataEngine.nowMs(), checkStale: false });
     if (val.hasGaps) return { ok: false, reliable: false, error: `Backtest iptal: seride ${val.gapCount} mum boşluğu var.` };
     const candles = val.candles;
-    if (candles.length < 300) return { ok: false, reliable: false, error: `En az 300 kapanmış mum gerekir (mevcut: ${candles.length}).` };
+    if (candles.length < minBars + 50) return { ok: false, reliable: false, error: `En az ${minBars + 50} kapanmış mum gerekir (mevcut: ${candles.length}).` };
 
-    const warmup = 200;
+    const warmup = minBars;
     const evalStartTs = candles[warmup].closeTime;
     const evalEndTs = candles[candles.length - 1].closeTime;
     const historicalWarnings = [];
@@ -1782,17 +2347,17 @@ const BacktestEngine = {
     if (!mtfByTf) { historicalCoverageOk = false; historicalWarnings.push("MTF verisi yok."); }
     else {
       for (const mtf of TF_LIST) {
+        const reqM = ANALYSIS_CONFIG.minimumCandles[mtf] || 250;
         const arr = mtfByTf[mtf];
         if (!Array.isArray(arr) || !arr.length) { historicalCoverageOk = false; historicalWarnings.push(`MTF ${mtf} eksik.`); continue; }
-        // 2C DÜZELTMESİ: evalStartTs ÖNCESİNDE en az 200 kapanmış ısınma mumu bulunmalı!
         const barsBeforeStart = arr.filter((c) => c && c.closeTime <= evalStartTs).length;
-        if (barsBeforeStart < 200) { historicalCoverageOk = false; historicalWarnings.push(`MTF ${mtf} ısınma yetersiz (${barsBeforeStart}/200 mum evalStartTs öncesi).`); }
+        if (barsBeforeStart < reqM) { historicalCoverageOk = false; historicalWarnings.push(`MTF ${mtf} ısınma yetersiz (${barsBeforeStart}/${reqM} mum evalStartTs öncesi).`); }
         if (arr[arr.length - 1].closeTime < evalEndTs - TF_MS[mtf]) { historicalCoverageOk = false; historicalWarnings.push(`MTF ${mtf} bitiş tarihini kapsamıyor.`); }
       }
     }
 
     const ind = IndicatorEngine.computeAll(candles, symbol, tf, true, source);
-    const feeRate = feePct / 100, slipRate = slippagePct / 100, halfSpread = (spreadPct / 100) / 2;
+    const feeRate = feeBps / 10000, slipRate = slipBps / 10000, halfSpread = (spreadBps / 10000) / 2;
     const t0 = candles[0].openTime, span = evalEndTs - t0;
     const trainEndTs = t0 + Math.floor(span * 0.60), valEndTs = t0 + Math.floor(span * 0.80);
 
@@ -1801,13 +2366,20 @@ const BacktestEngine = {
     let totalFees = 0, totalSlippage = 0, peakEq = initialCapital, maxDD = 0;
     const byStrategy = {}, byRegime = {};
 
-    const recordTrade = (exitTime, fillExit, exitFee, exitSlip, reason) => {
-      const gross = position.qty * fillExit;
-      const netPnl = gross - exitFee - (position.entryNotional + position.entryFee);
-      const rMult = position.riskBudget > 0 ? netPnl / position.riskBudget : null;
+    const closeQty = (qtyToClose, exitTime, fillExit, reason) => {
+      const gross = qtyToClose * fillExit;
+      const exitFee = gross * feeRate;
+      const exitSlip = qtyToClose * fillExit * (slipRate + halfSpread);
+      const frac = qtyToClose / position.initialQty;
+      const entryCostPart = (position.entryNotional + position.entryFee) * frac;
+      const netPnl = gross - exitFee - entryCostPart;
+      const rMult = position.riskBudget > 0 ? netPnl / (position.riskBudget * frac) : null;
+      const mfePct = position.entryFill > 0 ? round(((position.highestHigh - position.entryFill) / position.entryFill) * 100, 2) : 0;
+      const maePct = position.entryFill > 0 ? round(((position.lowestLow - position.entryFill) / position.entryFill) * 100, 2) : 0;
       const tr = {
-        entryTime: position.entryTime, exitTime, entryPrice: position.entryFill, exitPrice: fillExit, qty: position.qty,
-        netPnl, rMultiple: rMult, fees: position.entryFee + exitFee, slippage: position.entrySlip + exitSlip,
+        symbol, entryTime: position.entryTime, exitTime, entryPrice: position.entryFill, exitPrice: fillExit, qty: qtyToClose,
+        netPnl, rMultiple: rMult, mfePct, maePct,
+        fees: position.entryFee * frac + exitFee, slippage: position.entrySlip * frac + exitSlip,
         strategy: position.strategy, regime: position.regime, reason,
         split: position.entryTime <= trainEndTs ? "TRAIN" : position.entryTime <= valEndTs ? "VALIDATION" : "TEST"
       };
@@ -1816,13 +2388,13 @@ const BacktestEngine = {
       byRegime[tr.regime] = (byRegime[tr.regime] || 0) + netPnl;
       cash += (gross - exitFee);
       totalFees += exitFee; totalSlippage += exitSlip;
-      position = null;
+      position.qty -= qtyToClose;
+      if (position.qty <= 1e-12) position = null;
     };
 
     for (let i = warmup; i < candles.length; i++) {
       const bar = candles[i];
 
-      // 2D DÜZELTMESİ: Önceki mum kapanışında üretilen bekleyen emir BU mumun açılışında gerçekleşir!
       if (pendingOrder) {
         if (pendingOrder.type === "ENTRY" && !position && bar.open > 0) {
           const fill = bar.open * (1 + slipRate + halfSpread);
@@ -1831,44 +2403,67 @@ const BacktestEngine = {
           if (rpu > 0) {
             const budget = cash * (riskPct / 100);
             const maxQty = (cash * 0.999) / (fill * (1 + feeRate));
-            const qty = Math.min(budget / rpu, maxQty);
+            const qty = Math.min(budget / (rpu + fill * (feeRate + slipRate) * 2), maxQty);
             if (qty > 0) {
               const notional = qty * fill, eFee = notional * feeRate;
               cash -= (notional + eFee); totalFees += eFee; totalSlippage += qty * slipAmt;
-              position = { entryTime: bar.openTime, entryFill: fill, qty, entryNotional: notional, entryFee: eFee, entrySlip: qty * slipAmt, riskBudget: qty * rpu, sl: pendingOrder.sl, tp: pendingOrder.tp, strategy: pendingOrder.strategy, regime: pendingOrder.regime };
+              position = {
+                entryTime: bar.openTime, entryFill: fill, initialQty: qty, qty,
+                entryNotional: notional, entryFee: eFee, entrySlip: qty * slipAmt,
+                riskBudget: qty * rpu, sl: pendingOrder.sl, tp1: pendingOrder.tp1, tp2: pendingOrder.tp2,
+                beStop: pendingOrder.breakEvenStop || fill * (1 + (feeRate + slipRate + halfSpread) * 2),
+                tp1Hit: false, highestHigh: fill, lowestLow: fill,
+                strategy: pendingOrder.strategy, regime: pendingOrder.regime
+              };
             }
           }
         } else if (pendingOrder.type === "EXIT" && position) {
           const fill = bar.open * (1 - slipRate - halfSpread);
-          recordTrade(bar.openTime, fill, position.qty * fill * feeRate, position.qty * bar.open * (slipRate + halfSpread), "SIGNAL_EXIT");
+          closeQty(position.qty, bar.openTime, fill, "SIGNAL_EXIT");
         }
         pendingOrder = null;
       }
 
-      // Açık pozisyon gün içi (bar) SL/TP kontrolü (gap-down ve muhafazakar SL öncelikli)
       if (position) {
         barsInMarket++;
+        if (bar.high > position.highestHigh) position.highestHigh = bar.high;
+        if (bar.low < position.lowestLow) position.lowestLow = bar.low;
         if (bar.open <= position.sl) {
           const fill = bar.open * (1 - slipRate - halfSpread);
-          recordTrade(bar.openTime, fill, position.qty * fill * feeRate, position.qty * bar.open * (slipRate + halfSpread), "SL (gap)");
+          closeQty(position.qty, bar.openTime, fill, "SL (gap)");
         } else if (bar.low <= position.sl) {
           const fill = position.sl * (1 - slipRate - halfSpread);
-          recordTrade(bar.closeTime, fill, position.qty * fill * feeRate, position.qty * position.sl * (slipRate + halfSpread), bar.high >= position.tp ? "SL (aynı mum muhafazakar)" : "SL");
-        } else if (bar.high >= position.tp) {
-          const fill = position.tp * (1 - slipRate - halfSpread);
-          recordTrade(bar.closeTime, fill, position.qty * fill * feeRate, position.qty * position.tp * (slipRate + halfSpread), "TP");
+          const sameBarTp = (!position.tp1Hit && bar.high >= position.tp1) || (position.tp1Hit && bar.high >= position.tp2);
+          closeQty(position.qty, bar.closeTime, fill, sameBarTp ? "SL (aynı mum muhafazakar)" : (position.tp1Hit ? "BE_SL" : "SL"));
+        } else {
+          if (!position.tp1Hit && bar.high >= position.tp1) {
+            const halfQty = position.qty * (ANALYSIS_CONFIG.tradePlan.takeProfit1ClosePercent / 100);
+            const fill = position.tp1 * (1 - slipRate - halfSpread);
+            closeQty(halfQty, bar.closeTime, fill, "TP1_50%");
+            if (position) { position.tp1Hit = true; position.sl = Math.max(position.sl, position.beStop); }
+          }
+          if (position && position.tp1Hit && bar.high >= position.tp2) {
+            const fill = position.tp2 * (1 - slipRate - halfSpread);
+            closeQty(position.qty, bar.closeTime, fill, "TP2_50%");
+          }
         }
       }
 
-      // Bu mum kapanışında sinyal üret -> gelecek mum (i+1) açılışına emir olarak bırak!
       if (i < candles.length - 1) {
         const mtfRes = mtfByTf ? MultiTimeframeEngine.evaluate(mtfByTf, bar.closeTime, symbol, source) : null;
         const btcSrc = symbol === "BTCUSDT" ? candles.slice(0, i + 1) : btcCandles;
-        const btcRes = btcSrc ? BTCContextEngine.evaluate(btcSrc, candles.slice(0, i + 1), tf, bar.closeTime, symbol, source) : null;
-        const ev = SignalDecisionEngine.evaluateAtIndex({ symbol, tf, candles, indicators: ind, idx: i, mtfResult: mtfRes, btcResult: btcRes, feePct, slipPct: slippagePct, isDemo });
-        if (!position && ev.validForDecision && ev.decision === "AL" && ev.tradePlan.valid) {
-          pendingOrder = { type: "ENTRY", sl: ev.tradePlan.stopLoss, tp: ev.tradePlan.tp1, strategy: ev.activeStrategy, regime: ev.regime.regime };
-        } else if (position && ev.validForDecision && (ev.decision === "ÇIK" || ev.decision === "AZALT")) {
+        const btcRes = btcSrc ? BTCContextEngine.evaluate(btcSrc, candles.slice(0, i + 1), "4h", bar.closeTime, symbol, source) : null;
+        const ev = SignalDecisionEngine.evaluateAtIndex({
+          symbol, tf, candles, indicators: ind, idx: i,
+          mtfResult: mtfRes, btcResult: btcRes,
+          feeBps, slipBps, accountEquity: cash, isDemo
+        });
+        if (!position && ev.validForDecision && ev.action === "BUY" && ev.tradePlan.valid) {
+          pendingOrder = {
+            type: "ENTRY", sl: ev.tradePlan.stopLoss, tp1: ev.tradePlan.tp1, tp2: ev.tradePlan.tp2,
+            breakEvenStop: ev.tradePlan.breakEvenStop, strategy: ev.activeStrategy, regime: ev.marketRegime
+          };
+        } else if (position && ev.validForDecision && ev.action === "SELL") {
           pendingOrder = { type: "EXIT" };
         }
       }
@@ -1882,7 +2477,10 @@ const BacktestEngine = {
 
     const lastBar = candles[candles.length - 1];
     let unrealizedPnl = 0;
-    if (position) unrealizedPnl = (position.qty * lastBar.close * (1 - feeRate - slipRate - halfSpread)) - (position.entryNotional + position.entryFee);
+    if (position) {
+      const frac = position.qty / position.initialQty;
+      unrealizedPnl = (position.qty * lastBar.close * (1 - feeRate - slipRate - halfSpread)) - ((position.entryNotional + position.entryFee) * frac);
+    }
     const totalEquity = cash + (position ? position.qty * lastBar.close * (1 - feeRate - slipRate - halfSpread) : 0);
     const totalReturnPct = ((totalEquity - initialCapital) / initialCapital) * 100;
     const years = Math.max(1 / 365, (evalEndTs - evalStartTs) / (365 * 24 * 3600 * 1000));
@@ -1897,16 +2495,23 @@ const BacktestEngine = {
     const negR = dR.filter((r) => r < 0), dSd = negR.length >= 2 ? stdSample(negR, 0) : null;
     const sortino = (isNum(dSd) && dSd > 0) ? round((rM / dSd) * Math.sqrt(365), 2) : null;
     const calmar = maxDD > 0 ? round(cagrPct / maxDD, 2) : null;
+    const oosTrades = trades.filter((t) => t.split === "TEST");
+    const bootstrapCI = this._seededBootstrapCI(trades.map((t) => t.netPnl));
 
     const sumSplit = (name) => {
       const st = trades.filter((t) => t.split === name);
       return { trades: st.length, winRate: st.length ? round((st.filter((x) => x.netPnl > 0).length / st.length) * 100, 1) : null, netPnl: round(st.reduce((a, t) => a + t.netPnl, 0), 2) };
     };
 
+    const avgMfePct = trades.length ? round(mean(trades.map((t) => t.mfePct)), 2) : null;
+    const avgMaePct = trades.length ? round(mean(trades.map((t) => t.maePct)), 2) : null;
+    const avgTradingCost = trades.length ? round((totalFees + totalSlippage) / trades.length, 2) : null;
+
     return {
       ok: true, reliable: historicalCoverageOk, historicalCoverageOk, historicalWarnings,
-      statisticalUncertainty: trades.length < 30 ? "DÜŞÜK ÖRNEKLEM (<30 işlem)" : "Normal",
-      engineVersion: ENGINE_VERSION, symbol, tf, isDemo, source,
+      statisticalUncertainty: oosTrades.length < 200 ? "İSTATİSTİKSEL AÇIDAN YETERSİZ (<200 OOS işlem)" : "OOS örneklem yeterli (>=200)",
+      oosTradeCount: oosTrades.length,
+      engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source,
       netTotalReturnPct: round(totalReturnPct, 2), cagrPct: round(cagrPct, 2),
       realizedPnl: round(trades.reduce((a, t) => a + t.netPnl, 0), 2), unrealizedPnl: round(unrealizedPnl, 2),
       totalEquity: round(totalEquity, 2), totalTrades: trades.length, winCount: wins.length, lossCount: losses.length,
@@ -1916,9 +2521,11 @@ const BacktestEngine = {
       expectancy: trades.length ? round(trades.reduce((a, t) => a + t.netPnl, 0) / trades.length, 2) : null,
       avgR: trades.length ? round(mean(trades.map((t) => t.rMultiple).filter(isNum)), 2) : null,
       maxDrawdownPct: round(maxDD, 2), sharpeRatio: sharpe, sortinoRatio: sortino, calmarRatio: calmar,
-      totalTradingCosts: round(totalFees + totalSlippage, 2), totalFees: round(totalFees, 2), totalSlippage: round(totalSlippage, 2),
+      totalTradingCosts: round(totalFees + totalSlippage, 2), avgTradingCost,
+      totalFees: round(totalFees, 2), totalSlippage: round(totalSlippage, 2),
+      avgMfePct, avgMaePct, bootstrapCI,
       timeInMarketPct: round((barsInMarket / Math.max(1, candles.length - warmup)) * 100, 1),
-      byStrategy, byRegime,
+      byStrategy, byRegime, bySymbol: { [symbol]: round(trades.reduce((a, t) => a + t.netPnl, 0), 2) },
       splits: { train: sumSplit("TRAIN"), validation: sumSplit("VALIDATION"), test: sumSplit("TEST") },
       equityCurve, trades,
       disclaimer: isDemo ? "DEMO yapay verisi üzerinde sanal simülasyondur." : "Gerçek geçmiş veri üzerinde sanal simülasyondur; gelecekteki getiriyi garanti etmez."
@@ -1927,7 +2534,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 54 Bağımsız Doğrulama Testi (42 Önceki + 12 Yeni V3.0)
+   16. SelfTestEngine — 72 Bağımsız Doğrulama Testi (54 Önceki + 18 Yeni V7.0)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -1978,7 +2585,7 @@ const SelfTestEngine = {
       return "engellendi";
     });
     test(18, "RiskEngine Spot bakiye sınırı (%0.1 stop)", "cashReq <= 1000", () => {
-      const r = RiskEngine.calc({ balance: 1000, riskPct: 1, entry: 100, stop: 99.9, tp1: 102, mode: "spot" });
+      const r = RiskEngine.calc({ balance: 1000, riskPct: 0.5, entry: 100, stop: 99.9, tp1: 102, mode: "spot" });
       if (!r.ok || r.totalCashRequired > 1000.01 || !r.cappedByBalance) throw new Error(JSON.stringify(r));
       return `cashReq=${r.totalCashRequired}`;
     });
@@ -1987,17 +2594,17 @@ const SelfTestEngine = {
       if (r.ok !== false) throw new Error("minNotional geçildi!");
       return "engellendi";
     });
-    test(20, "2C: Backtest MTF evalStartTs öncesi ısınma kontrolü", "reliable=false", () => {
+    test(20, "2C: Backtest MTF evalStartTs öncesi 250 ısınma kontrolü", "reliable=false", () => {
       const main = MarketDataEngine.makeDemo("ETHUSDT", "1h", 400);
-      const short1d = MarketDataEngine.makeDemo("ETHUSDT", "1d", 30); // sadece 30 günlük mum!
+      const short1d = MarketDataEngine.makeDemo("ETHUSDT", "1d", 30);
       const bt = BacktestEngine.run({ symbol: "ETHUSDT", tf: "1h", rawCandles: main, mtfByTf: { "15m": main, "1h": main, "4h": main, "1d": short1d }, nowMs: main[399].closeTime + 1000, isDemo: true });
       if (bt.reliable !== false || !bt.historicalWarnings.some((w) => w.includes("ısınma"))) throw new Error("ısınma hatası kaçtı!");
       return "reliable=false (ısınma yetersiz)";
     });
-    test(21, "2D: Backtest event-time equity curve", "nextBar açılışta nakit değişimi", () => {
+    test(21, "2D: Backtest event-time equity curve (warmup=250)", "equityPoints=100", () => {
       const main = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350);
       const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: main, nowMs: main[349].closeTime + 1000, isDemo: true });
-      if (!bt.ok || bt.equityCurve.length !== 150) throw new Error(bt.equityCurve.length);
+      if (!bt.ok || bt.equityCurve.length !== 100) throw new Error(bt.equityCurve.length);
       return `equityPoints=${bt.equityCurve.length}`;
     });
     test(22, "Pivot onay zamanı (R=3)", "at12=yok, at13=onaylı", () => {
@@ -2015,17 +2622,17 @@ const SelfTestEngine = {
       if (!st.highs.some((x) => x.label === "EQH") || !st.lows.some((x) => x.label === "EQL")) throw new Error("err");
       return "EQH & EQL";
     });
-    test(24, "Strategy C güçlü düşüşte AL engeli", "BEKLE", () => {
+    test(24, "Strategy C güçlü düşüşte AL engeli", "WAIT", () => {
       const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260, { drift: -0.004 });
       const ind = IndicatorEngine.computeAll(b, "BTCUSDT", "1h", false, "DEMO");
       const s = StrategyEngine.meanReversion(ind, 259, { score: 20 }, null);
-      if (s.signal !== "BEKLE") throw new Error(s.signal);
-      return "BEKLE (engellendi)";
+      if (s.signal !== "WAIT") throw new Error(s.signal);
+      return "WAIT (engellendi)";
     });
-    test(25, "TradePlan net R:R maliyet kontrolü", "valid boolean", () => {
-      const tp = TradePlanEngine.build({ entry: 100, atr: 2, structure: null, feePct: 0.10, slipPct: 0.05, spreadPct: 0.05, minNetRR: 1.3 });
-      if (!tp.valid || tp.netRR1 < 1.3) throw new Error(JSON.stringify(tp));
-      return `netRR1=${tp.netRR1}`;
+    test(25, "TradePlan 1.50R/2.50R ve minNetRR=1.80", "netRR hesaplandı", () => {
+      const tp = TradePlanEngine.build({ entry: 100, atr: 2, structure: null, feeBps: 10, slipBps: 5, spreadBps: 2, minNetRR: 1.80 });
+      if (!isNum(tp.netRR) || !isNum(tp.breakEvenStop) || tp.tp1 !== 104.5 || tp.tp2 !== 107.5) throw new Error(JSON.stringify(tp));
+      return `netRR=${tp.netRR}, valid=${tp.valid}`;
     });
 
     // Veri Kalitesi, Cache, MTF, BTC, WS ve Tutarlılık Testleri (26–44)
@@ -2050,14 +2657,35 @@ const SelfTestEngine = {
     test(44, "Terminal / Tarama eşitliği", "karar ve puan eşit", () => { const b = MarketDataEngine.makeDemo("ETHUSDT", "1h", 400); const mtf = { "15m": MarketDataEngine.makeDemo("ETHUSDT", "15m", 400), "1h": b, "4h": MarketDataEngine.makeDemo("ETHUSDT", "4h", 400), "1d": MarketDataEngine.makeDemo("ETHUSDT", "1d", 400) }; const r1 = SignalDecisionEngine.analyze({ symbol: "ETHUSDT", tf: "1h", rawCandles: b, mtfByTf: mtf, nowMs: b[399].closeTime + 1000, isDemo: true }); const r2 = SignalDecisionEngine.analyze({ symbol: "ETHUSDT", tf: "1h", rawCandles: b, mtfByTf: mtf, nowMs: b[399].closeTime + 1000, isDemo: true }); if (r1.score !== r2.score || r1.decision !== r2.decision) throw new Error("farklı"); return `${r1.decision} (${r1.score})`; });
     test(45, "Stop-loss gap aşağı açılış testi", "open < sl -> gap dolum", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); b[250].open = b[250].open * 0.8; b[250].low = b[250].open; const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (!bt.ok) throw new Error("bt err"); return "ok"; });
     test(46, "Walk-forward / dönemsel ayrım", "train/val/test nesneleri", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (!bt.splits || !bt.splits.train || !bt.splits.validation || !bt.splits.test) throw new Error("err"); return "mevcut"; });
-    test(47, "Düşük örneklem uyarısı (<30 işlem)", "uyarı aktif", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (bt.totalTrades < 30 && !bt.statisticalUncertainty.includes("DÜŞÜK")) throw new Error("err"); return bt.statisticalUncertainty; });
+    test(47, "Düşük OOS örneklem uyarısı (<200 işlem)", "uyarı aktif", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (bt.oosTradeCount < 200 && !bt.statisticalUncertainty.includes("200")) throw new Error("err"); return bt.statisticalUncertainty; });
     test(48, "Sıfır işlemde WinRate/PF null", "null", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, mtfByTf: null, nowMs: b[349].closeTime + 1000, isDemo: true }); if (bt.totalTrades === 0 && (bt.winRate !== null || bt.profitFactor !== null)) throw new Error("yanıltıcı"); return "null"; });
-    test(49, "Risk günlük kayıp limiti engeli", "ok=false", () => { const r = RiskEngine.calc({ balance: 1000, riskPct: 1, entry: 100, stop: 98, tp1: 104, dailyLossPct: 4, maxDailyLossPct: 3 }); if (r.ok !== false) throw new Error("err"); return "engellendi"; });
+    test(49, "Risk günlük kayıp limiti engeli (%2.00)", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, tp1: 104, dailyLossPct: 2.0 }); if (r.ok !== false) throw new Error("err"); return "engellendi"; });
     test(50, "Momentum divergence arayüzü", "null veya geçerli etiket", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260), ind = IndicatorEngine.computeAll(b, "BTCUSDT", "1h", false, "DEMO"), st = MarketStructureEngine.analyze(b, ind.atr14, 3, 3, 259); const mo = MomentumEngine.evaluate(ind, 259, st); return String(mo.divergence || "yok"); });
     test(51, "Spread orderBook uydurulmaz", "yoksa null", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260), ind = IndicatorEngine.computeAll(b, "BTCUSDT", "1h", false, "DEMO"); const v = VolumeEngine.evaluate(ind, 259, null); if (v.spreadPct !== null || v.orderBookImbalance !== null) throw new Error("uydurma!"); return "null"; });
     test(52, "Strategy B sahte kırılım riski", "YÜKSEK veya DÜŞÜK/ORTA", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260), ind = IndicatorEngine.computeAll(b, "BTCUSDT", "1h", false, "DEMO"), st = MarketStructureEngine.analyze(b, ind.atr14, 3, 3, 259); const sb = StrategyEngine.breakoutTrading(b, ind, 259, st, {}); if (!sb.fakeoutRisk) throw new Error("err"); return sb.fakeoutRisk; });
-    test(53, "Strategy A trend uygunluğu", "eligible=true", () => { const sa = StrategyEngine.trendFollowing({}, 0, { available: true, score: 75 }, { available: true, score: 65 }, { available: true, score: 60 }, { state: "YUKARI_YAPI" }); if (!sa.eligible || sa.signal !== "AL") throw new Error(sa.signal); return sa.signal; });
+    test(53, "Strategy A trend uygunluğu (ANALYSIS_CONFIG)", "BUY", () => { const sa = StrategyEngine.trendFollowing({ ema20: [105], ema50: [100], atr14: [2], rsi14: [58], macd: { hist: [0.5] }, adx14: { adx: [28] }, rvol20: [1.5] }, 0, { available: true, score: 75 }, { available: true, score: 65 }, { available: true, score: 60 }, { state: "YUKARI_YAPI" }); if (!sa.eligible || sa.signal !== "BUY") throw new Error(sa.reason); return sa.signal; });
     test(54, "ExchangeInfo filtre ayrıştırma", "tickSize/stepSize/minNotional", () => { const ex = MarketDataEngine.parseExchangeSymbol({ symbol: "BTCUSDT", status: "TRADING", filters: [{ filterType: "PRICE_FILTER", tickSize: "0.01" }, { filterType: "LOT_SIZE", stepSize: "0.00001", minQty: "0.00001" }, { filterType: "NOTIONAL", minNotional: "5" }] }); if (ex.tickSize !== 0.01 || ex.minNotional !== 5) throw new Error("err"); return "ok"; });
+
+
+    // ANALYSIS_CONFIG & 9 Zorunlu Kapı Testleri (55–72)
+    test(55, "ANALYSIS_CONFIG ağırlık toplamı 100", "100", () => { const sum = Object.values(ANALYSIS_CONFIG.scoreWeights).reduce((a, b) => a + b, 0); if (sum !== 100) throw new Error(sum); return String(sum); });
+    test(56, "ANALYSIS_CONFIG eşikleri (78/65/88)", "78/65/88", () => { const t = ANALYSIS_CONFIG.signalThresholds; if (t.buy !== 78 || t.watch !== 65 || t.strongBuy !== 88) throw new Error(JSON.stringify(t)); return "78/65/88"; });
+    test(57, "LiquidityEngine major max 10 bps", "12 bps reddedilir", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 12, bookDataAgeMs: 500, tickerAgeMs: 1000 }); if (l.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(58, "LiquidityEngine altcoin max 20 bps", "15 bps kabul", () => { const l = LiquidityEngine.evaluate("LINKUSDT", { spreadBps: 15, bookDataAgeMs: 500, tickerAgeMs: 1000 }); if (!l.ok) throw new Error(l.reason); return "kabul"; });
+    test(59, "LiquidityEngine eski order book engeli", "2500ms reddedilir", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 5, bookDataAgeMs: 2500 }); if (l.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(60, "LiquidityEngine derinlik/emir oranı < 10x", "reddedilir", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 5, depthToOrderRatio: 5 }); if (l.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(61, "LiquidityEngine spread bilinmiyorsa 0 değil", "available=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", null); if (l.available !== false || l.spreadBps !== null || l.ok !== false) throw new Error("uydurma"); return "engellendi"; });
+    test(62, "TradePlan stop > 2.50 ATR reddedilir", "valid=false", () => { const tp = TradePlanEngine.build({ entry: 100, atr: 2, structure: { nearestSupport: 90 } }); if (tp.valid !== false) throw new Error("2.50 ATR geçildi"); return "reddedildi"; });
+    test(63, "TradePlan min 1.50 ATR stop uygular", "sl=97.00", () => { const tp = TradePlanEngine.build({ entry: 100, atr: 2, structure: { nearestSupport: 99.5 } }); if (tp.stopLoss !== 97) throw new Error(tp.stopLoss); return `sl=${tp.stopLoss}`; });
+    test(64, "RiskEngine haftalık %5 limit engeli", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, weeklyLossPct: 5.0 }); if (r.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(65, "RiskEngine max 3 açık pozisyon engeli", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, openPositions: 3 }); if (r.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(66, "RiskEngine toplam açık risk %1.50 engeli", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, totalOpenRiskPct: 1.2 }); if (r.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(67, "RiskEngine max işlem riski %1.00 engeli", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 1.1, entry: 100, stop: 98 }); if (r.ok !== false) throw new Error("geçti"); return "engellendi"; });
+    test(68, "Regime veri eksikse UNKNOWN (SIDEWAYS değil)", "UNKNOWN", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260), ind = IndicatorEngine.computeAll(b, "BTCUSDT", "1h", false, "DEMO"); const rg = VolatilityRegimeEngine.evaluate(ind, 259, null, null); if (rg.regime !== "UNKNOWN") throw new Error(rg.regime); return "UNKNOWN"; });
+    test(69, "Strategy B fitil kırılımı reddedilir", "WAIT + YÜKSEK", () => { const arr = Array.from({ length: 25 }, () => ({ o: 99, h: 100, l: 98, c: 99.5, v: 100 })); arr[24] = { o: 99.5, h: 105, l: 99, c: 99.8, v: 250 }; const b = mk(arr); const sb = StrategyEngine.breakoutTrading(b, { atr14: Array(25).fill(1), rvol20: Array(25).fill(2.0), adx14: { adx: Array(25).fill(25) } }, 24, null, {}); if (sb.signal !== "WAIT" || sb.fakeoutRisk !== "YÜKSEK") throw new Error(JSON.stringify(sb)); return "WAIT (YÜKSEK)"; });
+    test(70, "Strategy B onaylı breakout kabul edilir", "BUY", () => { const arr = Array.from({ length: 25 }, () => ({ o: 99, h: 100, l: 98, c: 99.5, v: 100 })); arr[24] = { o: 99.5, h: 102, l: 99.4, c: 101.9, v: 200 }; const b = mk(arr); const sb = StrategyEngine.breakoutTrading(b, { atr14: Array(25).fill(1), rvol20: Array(25).fill(1.8), adx14: { adx: Array(25).fill(24) } }, 24, null, {}); if (sb.signal !== "BUY") throw new Error(sb.reason); return "BUY"; });
+    test(71, "Strategy C RANGE + RSI dönüşü kabul edilir", "BUY", () => { const sc = StrategyEngine.meanReversion({ closes: [98, 100], rsi14: [28, 32], bb: { lower: [99, 99], upper: [105, 105] }, adx14: { adx: [14, 15] }, rvol20: [1.0, 1.3] }, 1, { score: 50 }, null, { curCandle: { open: 99, close: 100 }, regimeName: "RANGE" }); if (sc.signal !== "BUY") throw new Error(sc.reason); return "BUY"; });
+    test(72, "9 Kapı: likidite yoksa puan yüksek olsa da WAIT", "action=WAIT", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, liquidity: null, nowMs: b[259].closeTime + 1000, isDemo: true }); if (r.action !== "WAIT" || !r.failedGates.some((g) => g.includes("likidite"))) throw new Error(r.action); return "WAIT (kapı engeli)"; });
 
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
@@ -2068,9 +2696,9 @@ const SelfTestEngine = {
    Dışa Aktarım (Node.js Test + Tarayıcı UI)
    ============================================================================ */
 const API = {
-  ENGINE_VERSION, PARAM_VERSION, TF_LIST, TF_MS, TF_ROLES, DIRECTIONAL_WEIGHTS,
+  ENGINE_VERSION, PARAM_VERSION, ANALYSIS_CONFIG, TF_LIST, TF_MS, TF_ROLES, DIRECTIONAL_WEIGHTS,
   MarketDataEngine, DataValidationEngine, IndicatorEngine, MarketStructureEngine,
-  TrendEngine, MomentumEngine, VolumeEngine, VolatilityRegimeEngine, StrategyEngine,
+  TrendEngine, MomentumEngine, VolumeEngine, LiquidityEngine, VolatilityRegimeEngine, StrategyEngine,
   MultiTimeframeEngine, BTCContextEngine, TradePlanEngine, SignalDecisionEngine,
   AnalysisEngine: SignalDecisionEngine, RiskEngine, BacktestEngine, SelfTestEngine
 };
