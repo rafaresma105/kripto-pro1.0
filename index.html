@@ -3923,22 +3923,30 @@ function render() {
     wirePositionUi();
   } else if (STATE.tab === "backtest") {
     const b = STATE.btResult;
-    root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Backtest (19 Metrik · Event-Time Equity · MTF Isınmalı)</span></div><div class="panel-bd"><div class="form-grid"><div class="field"><label>Mum Sayısı</label><input id="btBars" type="number" value="1500" min="400"/></div><div class="field"><label>Sermaye</label><input id="btCap" type="number" value="10000"/></div></div><button type="button" class="btn btn-primary" id="btRunBtn" style="margin-top:10px">Çalıştır</button>${b ? (b.ok ? `<div id="eqChart" class="chart-box" style="margin-top:12px"></div><div class="kpi-strip" style="margin-top:10px"><div class="kpi-card"><div class="kpi-label">Net Getiri / CAGR</div><div class="kpi-val mono">${fmtPct(b.netTotalReturnPct, 2, true)} / ${fmtPct(b.cagrPct, 1, true)}</div></div><div class="kpi-card"><div class="kpi-label">Sharpe / Sortino / Calmar</div><div class="kpi-val mono">${fmtNum(b.sharpeRatio, 2)} / ${fmtNum(b.sortinoRatio, 2)} / ${fmtNum(b.calmarRatio, 2)}</div></div><div class="kpi-card"><div class="kpi-label">PF / Expectancy / Avg R</div><div class="kpi-val mono">${esc(b.profitFactorLabel)} / ${fmtNum(b.expectancy, 2)} / ${fmtNum(b.avgR, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Max DD / İşlem</div><div class="kpi-val mono">${fmtPct(b.maxDrawdownPct, 2)} / ${b.totalTrades}</div></div></div><p class="muted" style="font-size:12px">${b.reliable ? "Tarihsel kapsam tam." : "UYARI: Eksik MTF ısınma geçmişi!"} · ${esc(b.statisticalUncertainty)} · ${esc(b.disclaimer)}</p>` : `<div class="banner err" style="display:block;margin-top:10px">${esc(b.error)}</div>`) : ""}</div></div>`;
+    root.innerHTML = pfx + `<div class="panel"><div class="panel-hd"><span>Backtest · 270 Mum Isınma · Rolling Walk-Forward</span></div><div class="panel-bd"><div class="form-grid"><div class="field"><label>Mum Sayısı</label><input id="btBars" type="number" value="1500" min="400"/></div><div class="field"><label>Sermaye</label><input id="btCap" type="number" value="10000"/></div></div><button type="button" class="btn btn-primary" id="btRunBtn" style="margin-top:10px">Çalıştır</button>${b ? (b.ok ? `<div id="eqChart" class="chart-box" style="margin-top:12px"></div><div class="kpi-strip" style="margin-top:10px"><div class="kpi-card"><div class="kpi-label">Net Getiri / CAGR</div><div class="kpi-val mono">${fmtPct(b.netTotalReturnPct, 2, true)} / ${fmtPct(b.cagrPct, 1, true)}</div></div><div class="kpi-card"><div class="kpi-label">Sharpe / Sortino / Calmar</div><div class="kpi-val mono">${fmtNum(b.sharpeRatio, 2)} / ${fmtNum(b.sortinoRatio, 2)} / ${fmtNum(b.calmarRatio, 2)}</div></div><div class="kpi-card"><div class="kpi-label">PF / Expectancy / Avg R</div><div class="kpi-val mono">${esc(b.profitFactorLabel)} / ${fmtNum(b.expectancy, 2)} / ${fmtNum(b.avgR, 2)}</div></div><div class="kpi-card"><div class="kpi-label">Max DD / İşlem</div><div class="kpi-val mono">${fmtPct(b.maxDrawdownPct, 2)} / ${b.totalTrades}</div></div></div><p class="muted" style="font-size:12px">${b.reliable ? "Tarihsel kapsam tam." : "UYARI: Eksik MTF ısınma geçmişi!"} · Likidite: ${esc(b.liquidityQuality || "UNKNOWN")} · ${esc(b.statisticalUncertainty)} · ${esc(b.disclaimer)}</p><div class="table-wrap"><table><thead><tr><th>Rolling pencere</th><th>OOS işlem</th><th>OOS PnL</th><th>PF</th><th>Max DD</th><th>Veri</th></tr></thead><tbody>${(b.walkForwardWindows || []).map(w => `<tr><td>${w.window}</td><td>${w.oosTradeCount}</td><td>${fmtNum(w.outOfSample && w.outOfSample.netPnl, 2)}</td><td>${fmtNum(w.oosProfitFactor, 2)}</td><td>${fmtPct(w.maxDrawdownPct, 2)}</td><td>${w.reliable ? "Yeterli" : "Uyarı"}</td></tr>`).join("") || `<tr><td colspan="6">Yeterli geçmiş pencere yok.</td></tr>`}</tbody></table></div>` : `<div class="banner err" style="display:block;margin-top:10px">${esc(b.error)}</div>`) : ""}</div></div>`;
     if (b && b.ok) renderEquityChart("eqChart", b.equityCurve);
     if ($("btRunBtn")) $("btRunBtn").onclick = async () => {
       const bars = Number($("btBars").value) || 1500;
       const mainRaw = STATE.demo ? MarketDataEngine.makeDemo(STATE.symbol, STATE.tf, bars) : (await MarketDataEngine.getKlinesBackward(STATE.symbol, STATE.tf, bars)).candles;
-      const evalStart = mainRaw.length > 200 ? mainRaw[200].openTime : mainRaw[0].openTime, endTs = mainRaw[mainRaw.length - 1].closeTime;
+      const warmupBars = Math.max(ANALYSIS_CONFIG.backtest.minWarmupBars || 270, ANALYSIS_CONFIG.minimumCandles[STATE.tf] || 250);
+      if (mainRaw.length <= warmupBars + 50) throw new Error(`Backtest için en az ${warmupBars + 51} kapanmış mum gerekli.`);
+      const evalStart = mainRaw[warmupBars].openTime, endTs = mainRaw[mainRaw.length - 1].closeTime;
       const mtfByTf = {};
       for (const tf of TF_LIST) {
         if (tf === STATE.tf) mtfByTf[tf] = mainRaw;
         else {
-          const warmupStart = evalStart - 220 * TF_MS[tf];
+          const warmupStart = evalStart - (warmupBars + 5) * TF_MS[tf];
           mtfByTf[tf] = STATE.demo ? MarketDataEngine.makeDemo(STATE.symbol, tf, Math.ceil((endTs - warmupStart) / TF_MS[tf]) + 10) : (await MarketDataEngine.getKlinesForward(STATE.symbol, tf, warmupStart, endTs)).candles;
         }
       }
-      const btcHist = STATE.symbol === "BTCUSDT" ? mainRaw : STATE.demo ? MarketDataEngine.makeDemo("BTCUSDT", STATE.tf, bars) : (await MarketDataEngine.getKlinesForward("BTCUSDT", STATE.tf, evalStart - 220 * TF_MS[STATE.tf], endTs)).candles;
-      STATE.btResult = BacktestEngine.run({ symbol: STATE.symbol, tf: STATE.tf, rawCandles: mainRaw, mtfByTf, btcCandles: btcHist, initialCapital: Number($("btCap").value) || 10000, isDemo: STATE.demo });
+      const btcHist = STATE.symbol === "BTCUSDT"
+        ? mtfByTf["4h"]
+        : STATE.demo
+          ? MarketDataEngine.makeDemo("BTCUSDT", "4h", Math.max(300, Math.ceil((endTs - (evalStart - (warmupBars + 5) * TF_MS["4h"])) / TF_MS["4h"]) + 10))
+          : (await MarketDataEngine.getKlinesForward("BTCUSDT", "4h", evalStart - (warmupBars + 5) * TF_MS["4h"], endTs)).candles;
+      const btOpts = { symbol: STATE.symbol, tf: STATE.tf, rawCandles: mainRaw, mtfByTf, btcCandles: btcHist, initialCapital: Number($("btCap").value) || 10000, isDemo: STATE.demo };
+      STATE.btResult = BacktestEngine.run(btOpts);
+      STATE.btResult.walkForwardWindows = BacktestEngine.runWalkForward(btOpts);
       render();
     };
   } else if (STATE.tab === "alerts") {
