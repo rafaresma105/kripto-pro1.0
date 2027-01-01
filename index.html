@@ -3379,6 +3379,8 @@ const STATE = {
   watchlistResults: [], alerts: JSON.parse(localStorage.getItem("kp_alerts_v4") || "[]"),
   scanResults: [], btResult: null, selfTestReport: null,
   ws: null, wsStatus: "KAPALI", wsAttempts: 0, wsTimer: null, restPollTimer: null,
+  obSnapshotInFlight: false, obSnapshotRequestId: 0, obSnapshotAttempts: 0, obSnapshotTimer: null,
+  liquidityFreshnessTimer: null, analysisRefreshTimer: null,
   theme: localStorage.getItem("kp_theme") || "dark"
 };
 
@@ -3387,6 +3389,84 @@ function setBanner(id, msg, show = true) { const el = $(id); if (!el) return; el
 function updateSourcePill(text, cls = "") { const p = $("sourcePill"); if (!p) return; p.className = "pill " + cls; p.innerHTML = `<span class="dot"></span><span>${esc(text)}</span>`; }
 function applyTheme() { document.documentElement.className = STATE.theme === "light" ? "light" : "dark"; }
 function setWsLabel(t) { STATE.wsStatus = t; if ($("wsText")) $("wsText").textContent = "· WS: " + t; }
+
+function scheduleCurrentAnalysisRefresh() {
+  if (STATE.analysisRefreshTimer) clearTimeout(STATE.analysisRefreshTimer);
+  STATE.analysisRefreshTimer = setTimeout(() => {
+    STATE.analysisRefreshTimer = null;
+    recomputeCurrentAnalysis();
+    render();
+  }, 250);
+}
+
+function mergeCurrentLiquidityMetrics() {
+  if (!STATE.obState || STATE.obState.symbol !== STATE.symbol) return null;
+  const metrics = OrderBookSyncManager.computeMetrics(STATE.obState, 1000, MarketDataEngine.nowMs());
+  if (!metrics || metrics.available !== true) return metrics;
+  const tickerAgeMs = STATE.bookTicker && isNum(STATE.bookTicker.tickerTimestamp)
+    ? Math.max(0, MarketDataEngine.nowMs() - STATE.bookTicker.tickerTimestamp) : null;
+  return { ...metrics, strictLive: true, tickerAgeMs,
+    tickerTimestamp: STATE.bookTicker ? STATE.bookTicker.tickerTimestamp : null,
+    source: "SYNCED_ORDERBOOK_WS" };
+}
+
+async function requestOrderBookSnapshot(symbol, wsRef = null) {
+  if (STATE.demo || symbol !== STATE.symbol || STATE.obSnapshotInFlight) return;
+  const reqId = STATE.reqId, token = ++STATE.obSnapshotRequestId;
+  STATE.obSnapshotInFlight = true;
+  let retry = false;
+  try {
+    const snap = await MarketDataEngine.getOrderBookSnapshot(symbol, 100);
+    if (reqId !== STATE.reqId || token !== STATE.obSnapshotRequestId || symbol !== STATE.symbol ||
+        (wsRef && STATE.ws !== wsRef)) return;
+    if (!snap || snap.symbol !== symbol) throw new Error("Order book snapshot alınamadı.");
+    const current = STATE.obState && STATE.obState.symbol === symbol
+      ? STATE.obState : OrderBookSyncManager.createState(symbol);
+    const next = OrderBookSyncManager.applySnapshot(current, snap, MarketDataEngine.nowMs());
+    STATE.obState = next;
+    if (!next.synced) {
+      STATE.liquidity = { available: false, synced: false, strictLive: true, reason: next.reason };
+      retry = true;
+    } else {
+      STATE.obSnapshotAttempts = 0;
+      STATE.liquidity = mergeCurrentLiquidityMetrics();
+      scheduleCurrentAnalysisRefresh();
+    }
+  } catch (_) {
+    retry = true;
+  } finally {
+    if (token === STATE.obSnapshotRequestId) STATE.obSnapshotInFlight = false;
+    if (retry && reqId === STATE.reqId && symbol === STATE.symbol && STATE.obSnapshotAttempts < 8) {
+      STATE.obSnapshotAttempts++;
+      const delay = Math.min(8000, 500 * Math.pow(2, STATE.obSnapshotAttempts - 1));
+      STATE.obSnapshotTimer = setTimeout(() => requestOrderBookSnapshot(symbol, wsRef), delay);
+    }
+  }
+}
+
+async function fetchStrictLiquiditySnapshot(symbol) {
+  const [snapshot, ticker] = await Promise.all([
+    MarketDataEngine.getOrderBookSnapshot(symbol, 100),
+    MarketDataEngine.getBookTicker(symbol)
+  ]);
+  const receivedAt = MarketDataEngine.nowMs();
+  if (!snapshot || !ticker || snapshot.symbol !== symbol || ticker.symbol !== symbol) return null;
+  const book = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState(symbol), snapshot, receivedAt);
+  if (!book.synced) return null;
+  const metrics = OrderBookSyncManager.computeMetrics(book, 1000, receivedAt);
+  if (!metrics.available) return null;
+  const mid = (ticker.bid + ticker.ask) / 2;
+  if (!(ticker.bid > 0 && ticker.ask > ticker.bid && mid > 0)) return null;
+  return {
+    ...metrics, strictLive: true,
+    spreadBps: ((ticker.ask - ticker.bid) / mid) * 10000,
+    spreadPct: ((ticker.ask - ticker.bid) / mid) * 100,
+    bestBid: ticker.bid, bestAsk: ticker.ask,
+    tickerAgeMs: 0, tickerTimestamp: receivedAt,
+    source: "REST_ORDERBOOK_SNAPSHOT",
+    snapshotUpdateId: snapshot.lastUpdateId
+  };
+}
 
 function stopRestPolling() { if (STATE.restPollTimer) { clearInterval(STATE.restPollTimer); STATE.restPollTimer = null; } }
 function startRestPolling() {
@@ -3397,11 +3477,17 @@ function startRestPolling() {
 }
 function disconnectWS() {
   if (STATE.wsTimer) { clearTimeout(STATE.wsTimer); STATE.wsTimer = null; }
+  if (STATE.obSnapshotTimer) { clearTimeout(STATE.obSnapshotTimer); STATE.obSnapshotTimer = null; }
+  if (STATE.liquidityFreshnessTimer) { clearInterval(STATE.liquidityFreshnessTimer); STATE.liquidityFreshnessTimer = null; }
+  STATE.obSnapshotRequestId++;
+  STATE.obSnapshotInFlight = false;
   if (STATE.ws) { try { STATE.ws.onclose = null; STATE.ws.close(); } catch (_) {} STATE.ws = null; }
 }
 
 function connectCombinedWS(symbol) {
   disconnectWS(); stopRestPolling();
+  STATE.obState = OrderBookSyncManager.createState(symbol);
+  STATE.bookTicker = null; STATE.liquidity = null; STATE.obSnapshotAttempts = 0;
   if (STATE.demo || typeof WebSocket === "undefined") { setWsLabel(STATE.demo ? "DEMO" : "KAPALI"); return; }
   const streams = TF_LIST.map((tf) => `${symbol.toLowerCase()}@kline_${tf}`);
   streams.push("btcusdt@kline_4h"); // BTC 4H her zaman dinlenir!
@@ -3410,25 +3496,37 @@ function connectCombinedWS(symbol) {
   try {
     const ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${streams.join("/")}`);
     STATE.ws = ws;
-    ws.onopen = () => { STATE.wsAttempts = 0; stopRestPolling(); setWsLabel("CANLI"); setBanner("wsBanner", "", false); };
+    ws.onopen = () => {
+      STATE.wsAttempts = 0; stopRestPolling(); setWsLabel("CANLI"); setBanner("wsBanner", "", false);
+      requestOrderBookSnapshot(symbol, ws);
+      if (STATE.liquidityFreshnessTimer) clearInterval(STATE.liquidityFreshnessTimer);
+      STATE.liquidityFreshnessTimer = setInterval(() => {
+        if (STATE.ws !== ws || STATE.demo) return;
+        STATE.liquidity = mergeCurrentLiquidityMetrics();
+        scheduleCurrentAnalysisRefresh();
+      }, 1000);
+    };
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
         const payload = msg && msg.data ? msg.data : msg;
         if (payload && payload.b != null && payload.a != null && payload.s === STATE.symbol && payload.e !== "depthUpdate") {
-          STATE.bookTicker = { symbol: payload.s, bid: Number(payload.b), ask: Number(payload.a), bidQty: Number(payload.B) || null, askQty: Number(payload.A) || null, tickerTimestamp: MarketDataEngine.nowMs() };
+          STATE.bookTicker = { symbol: payload.s, bid: Number(payload.b), ask: Number(payload.a),
+            bidQty: Number(payload.B) || null, askQty: Number(payload.A) || null,
+            tickerTimestamp: MarketDataEngine.nowMs() };
+          STATE.liquidity = mergeCurrentLiquidityMetrics();
+          scheduleCurrentAnalysisRefresh();
           return;
         }
         if (payload && payload.e === "depthUpdate" && STATE.obState && payload.s === STATE.symbol) {
           STATE.obState = OrderBookSyncManager.applyDepthUpdate(STATE.obState, payload, MarketDataEngine.nowMs());
+          STATE.liquidity = mergeCurrentLiquidityMetrics();
           if (STATE.obState.gapDetected) {
-            STATE.liquidity = OrderBookSyncManager.computeMetrics(STATE.obState, 1000, MarketDataEngine.nowMs());
-            MarketDataEngine.getOrderBookSnapshot(STATE.symbol, 100).then((snap) => {
-              if (snap && snap.lastUpdateId) STATE.obState = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState(STATE.symbol), snap, MarketDataEngine.nowMs());
-            }).catch(() => {});
-          } else {
-            STATE.liquidity = OrderBookSyncManager.computeMetrics(STATE.obState, 1000, MarketDataEngine.nowMs());
+            STATE.liquidity = { available: false, synced: false, strictLive: true,
+              reason: STATE.obState.reason || "Order book sequence gap; yeniden senkronizasyon bekleniyor." };
+            if (!STATE.obSnapshotInFlight) requestOrderBookSnapshot(STATE.symbol, STATE.ws);
           }
+          scheduleCurrentAnalysisRefresh();
           return;
         }
         const parsed = MarketDataEngine.parseWsKline(msg);
@@ -3439,7 +3537,8 @@ function connectCombinedWS(symbol) {
           if (isAsset && parsed.interval === STATE.tf) {
             STATE.livePrice = parsed.candle.close;
             const lp = $("heroLivePrice"); if (lp) lp.textContent = fmtPrice(STATE.livePrice);
-            checkForegroundAlerts(); // 2E DÜZELTMESİ: Canlı fiyat alarmlarını anında kontrol et!
+            checkForegroundAlerts();
+            scheduleCurrentAnalysisRefresh();
           }
           return;
         }
@@ -3452,6 +3551,9 @@ function connectCombinedWS(symbol) {
     };
     ws.onclose = () => {
       if (STATE.ws !== ws) return; STATE.ws = null;
+      if (STATE.liquidityFreshnessTimer) { clearInterval(STATE.liquidityFreshnessTimer); STATE.liquidityFreshnessTimer = null; }
+      STATE.obState = OrderBookSyncManager.createState(symbol); STATE.liquidity = null; STATE.bookTicker = null;
+      scheduleCurrentAnalysisRefresh();
       if (STATE.demo) { setWsLabel("DEMO"); return; }
       if (STATE.wsAttempts < 5) {
         STATE.wsAttempts++; setWsLabel(`YENİDEN (${STATE.wsAttempts}/5)`);
@@ -3478,16 +3580,17 @@ function recomputeCurrentAnalysis() {
   else updateSourcePill("EKSİK VERİ", "warn");
 }
 
-async function fetchFullContext(sym, mainTf, mainBars = 1200, mtfBars = 600) {
+async function fetchFullContext(sym, mainTf, mainBars = 1200, mtfBars = 600, { strictLiquidity = false } = {}) {
   if (STATE.demo) {
     const byTf = {}; for (const tf of TF_LIST) byTf[tf] = MarketDataEngine.makeDemo(sym, tf, tf === mainTf ? mainBars : mtfBars);
-    return { byTf, btc: sym === "BTCUSDT" ? byTf[mainTf] : MarketDataEngine.makeDemo("BTCUSDT", mainTf, mtfBars), liquidity: null, exInfo: null };
+    return { byTf, btc: sym === "BTCUSDT" ? byTf["4h"] : MarketDataEngine.makeDemo("BTCUSDT", "4h", Math.max(mtfBars, 300)), liquidity: null, exInfo: null };
   }
   const tasks = TF_LIST.map((tf) => MarketDataEngine.getKlinesBackward(sym, tf, tf === mainTf ? mainBars : mtfBars));
   const btcTask = sym === "BTCUSDT" ? Promise.resolve(null) : MarketDataEngine.getKlinesBackward("BTCUSDT", "4h", Math.max(mtfBars, 300));
-  const [res, bt, ex] = await Promise.all([Promise.all([...tasks, btcTask]), MarketDataEngine.getBookTicker(sym), MarketDataEngine.getExchangeInfo(sym)]);
+  const liquidityTask = strictLiquidity ? fetchStrictLiquiditySnapshot(sym) : Promise.resolve(null);
+  const [res, liq, ex] = await Promise.all([Promise.all([...tasks, btcTask]), liquidityTask, MarketDataEngine.getExchangeInfo(sym)]);
   const byTf = {}; TF_LIST.forEach((tf, i) => { byTf[tf] = res[i].candles; });
-  return { byTf, btc: sym === "BTCUSDT" ? byTf["4h"] : res[TF_LIST.length].candles, liquidity: bt, exInfo: ex };
+  return { byTf, btc: sym === "BTCUSDT" ? byTf["4h"] : res[TF_LIST.length].candles, liquidity: liq, exInfo: ex };
 }
 
 async function loadSymbol(rawSym, silent = false) {
@@ -3501,14 +3604,7 @@ async function loadSymbol(rawSym, silent = false) {
     const ctx = await fetchFullContext(sym, STATE.tf, 1200, 600);
     if (myReq !== STATE.reqId) return;
     STATE.candlesByTf = ctx.byTf;
-    if (!STATE.demo) {
-      MarketDataEngine.getOrderBookSnapshot(sym, 100).then((snap) => {
-        if (myReq !== STATE.reqId || !snap || snap.symbol !== STATE.symbol) return;
-        STATE.obState = OrderBookSyncManager.applySnapshot(STATE.obState || OrderBookSyncManager.createState(sym), snap, MarketDataEngine.nowMs());
-        STATE.liquidity = OrderBookSyncManager.computeMetrics(STATE.obState, 1000, MarketDataEngine.nowMs());
-        recomputeCurrentAnalysis(); render();
-      }).catch(() => {});
-    } STATE.btcByTf["4h"] = ctx.btc; STATE.liquidity = ctx.liquidity; STATE.exchangeInfo = ctx.exInfo;
+    STATE.btcByTf["4h"] = ctx.btc; STATE.liquidity = null; STATE.exchangeInfo = ctx.exInfo;
     setBanner("statusBanner", "", false); recomputeCurrentAnalysis();
     if ($("updatedText")) $("updatedText").textContent = fmtTSI(MarketDataEngine.nowMs());
     connectCombinedWS(sym); checkForegroundAlerts(); render();
