@@ -442,7 +442,7 @@
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (215 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (223 Test)
    ============================================================================ */
 
 const ENGINE_VERSION = "analysis-v10.3-public-spot";
@@ -2760,6 +2760,40 @@ const RiskEngine = {
    15. BacktestEngine — Parçalı TP1/TP2 + BE + MFE/MAE + Bootstrap CI + 60/20/20
    ============================================================================ */
 const BacktestEngine = {
+  runWalkForward(opts) {
+    const raw = Array.isArray(opts.rawCandles) ? opts.rawCandles : [];
+    const tf = opts.tf || "1h";
+    const warmup = Math.max(ANALYSIS_CONFIG.minimumCandles[tf] || 250, ANALYSIS_CONFIG.backtest.minWarmupBars || 270);
+    const usable = raw.length - warmup;
+    if (usable < 300) return [];
+    const windowBars = Math.min(usable, Math.max(ANALYSIS_CONFIG.backtest.walkForwardMinBars || 420, Math.floor(usable * 0.55))) + warmup;
+    const stepBars = Math.max(80, Math.floor((windowBars - warmup) * (ANALYSIS_CONFIG.backtest.walkForwardStepFraction || 0.20)));
+    const windows = [];
+    for (let start = 0; start + warmup + 80 <= raw.length; start += stepBars) {
+      const end = Math.min(raw.length, start + windowBars);
+      if (end - start < warmup + 80) break;
+      const slice = raw.slice(start, end);
+      const endTime = slice[slice.length - 1].closeTime;
+      const wfMtf = {};
+      for (const frame of TF_LIST) {
+        const full = opts.mtfByTf && opts.mtfByTf[frame];
+        wfMtf[frame] = Array.isArray(full) ? full.filter((c) => c && c.closeTime <= endTime) : [];
+      }
+      const wfBtc = Array.isArray(opts.btcCandles) ? opts.btcCandles.filter((c) => c && c.closeTime <= endTime) : null;
+      const result = this.run({ ...opts, rawCandles: slice, mtfByTf: wfMtf, btcCandles: wfBtc });
+      if (result && result.ok) windows.push({
+        window: windows.length + 1, startTime: slice[warmup].openTime, endTime,
+        train: result.splits.train, validation: result.splits.validation,
+        outOfSample: result.splits.test, oosTradeCount: result.oosTradeCount,
+        oosExpectancy: result.expectancy, oosProfitFactor: result.profitFactor,
+        maxDrawdownPct: result.maxDrawdownPct, reliable: result.reliable,
+        warnings: result.historicalWarnings || []
+      });
+      if (end >= raw.length) break;
+    }
+    return windows;
+  },
+
   _seededBootstrapCI(values, iterations = 300, seed = 42) {
     if (!Array.isArray(values) || values.length < 2) return null;
     let s = seed >>> 0;
@@ -2790,12 +2824,11 @@ const BacktestEngine = {
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
     const minBars = ANALYSIS_CONFIG.minimumCandles[tf] || 250;
+    const warmup = Math.max(minBars, ANALYSIS_CONFIG.backtest.minWarmupBars || 270);
     const val = DataValidationEngine.validate(rawCandles, tf, { nowMs: isNum(nowMs) ? nowMs : MarketDataEngine.nowMs(), checkStale: false });
     if (val.hasGaps) return { ok: false, reliable: false, error: `Backtest iptal: seride ${val.gapCount} mum boşluğu var.` };
     const candles = val.candles;
-    if (candles.length < minBars + 50) return { ok: false, reliable: false, error: `En az ${minBars + 50} kapanmış mum gerekir (mevcut: ${candles.length}).` };
-
-    const warmup = minBars;
+    if (candles.length < warmup + 50) return { ok: false, reliable: false, error: `En az ${warmup + 50} kapanmış mum gerekir (mevcut: ${candles.length}).` };
     const evalStartTs = candles[warmup].closeTime;
     const evalEndTs = candles[candles.length - 1].closeTime;
     const historicalWarnings = [];
@@ -2804,7 +2837,7 @@ const BacktestEngine = {
     if (!mtfByTf) { historicalCoverageOk = false; historicalWarnings.push("MTF verisi yok."); }
     else {
       for (const mtf of TF_LIST) {
-        const reqM = ANALYSIS_CONFIG.minimumCandles[mtf] || 250;
+        const reqM = Math.max(ANALYSIS_CONFIG.minimumCandles[mtf] || 250, ANALYSIS_CONFIG.backtest.minWarmupBars || 270);
         const arr = mtfByTf[mtf];
         if (!Array.isArray(arr) || !arr.length) { historicalCoverageOk = false; historicalWarnings.push(`MTF ${mtf} eksik.`); continue; }
         const barsBeforeStart = arr.filter((c) => c && c.closeTime <= evalStartTs).length;
@@ -2815,13 +2848,15 @@ const BacktestEngine = {
 
     const ind = IndicatorEngine.computeAll(candles, symbol, tf, true, source);
     const feeRate = feeBps / 10000, slipRate = slipBps / 10000, halfSpread = (spreadBps / 10000) / 2;
-    const t0 = candles[0].openTime, span = evalEndTs - t0;
+    const t0 = evalStartTs, span = evalEndTs - evalStartTs;
     const trainEndTs = t0 + Math.floor(span * 0.60), valEndTs = t0 + Math.floor(span * 0.80);
 
     let cash = initialCapital, position = null, pendingOrder = null, barsInMarket = 0, nextPosId = 1;
     let realLiquidityCount = 0, estimatedLiquidityCount = 0;
     const positions = [], equityCurve = [];
     let totalFees = 0, totalSlippage = 0, peakEq = initialCapital, maxDD = 0;
+    let dayKeyNow = null, weekKeyNow = null;
+    let dayStartEquity = initialCapital, weekStartEquity = initialCapital, lastMarkedEquity = initialCapital;
     const byStrategy = {}, byRegime = {};
 
     const closeQty = (qtyToClose, exitTime, fillExit, reason) => {
@@ -2859,7 +2894,8 @@ const BacktestEngine = {
           liquiditySource: position.liquiditySource,
           legs: position.legs,
           reason: position.legs.map((l) => l.reason).join("+"),
-          split: position.entryTime <= trainEndTs ? "TRAIN" : position.entryTime <= valEndTs ? "VALIDATION" : "TEST"
+          split: position.entryTime <= trainEndTs ? "TRAIN" : position.entryTime <= valEndTs ? "VALIDATION" : "TEST",
+          boundaryExit: position.legs.some((l) => String(l.reason || "").includes("BOUNDARY") || String(l.reason || "").includes("WINDOW_END"))
         };
         positions.push(closed);
         byStrategy[closed.strategy] = (byStrategy[closed.strategy] || 0) + closed.netPnl;
@@ -2870,6 +2906,13 @@ const BacktestEngine = {
 
     for (let i = warmup; i < candles.length; i++) {
       const bar = candles[i];
+      const utcDate = new Date(bar.closeTime);
+      const nextDayKey = utcDate.toISOString().slice(0, 10);
+      const utcDow = (utcDate.getUTCDay() + 6) % 7;
+      const weekStart = new Date(Date.UTC(utcDate.getUTCFullYear(), utcDate.getUTCMonth(), utcDate.getUTCDate() - utcDow));
+      const nextWeekKey = weekStart.toISOString().slice(0, 10);
+      if (dayKeyNow !== nextDayKey) { dayKeyNow = nextDayKey; dayStartEquity = lastMarkedEquity; }
+      if (weekKeyNow !== nextWeekKey) { weekKeyNow = nextWeekKey; weekStartEquity = lastMarkedEquity; }
 
       // Önceki mum kapanışında oluşan emri BU mumun açılışında gerçekleşebilir fiyattan YENİDEN hesaplayarak aç
       if (pendingOrder) {
@@ -2943,12 +2986,23 @@ const BacktestEngine = {
 
         const mtfRes = mtfByTf ? MultiTimeframeEngine.evaluate(mtfByTf, bar.closeTime, symbol, source) : null;
         const btcSrc = btcCandles || (mtfByTf && mtfByTf["4h"]) || (tf === "4h" ? candles.slice(0, i + 1) : null);
-        const btcRes = btcSrc ? BTCContextEngine.evaluate(btcSrc, candles.slice(0, i + 1), "4h", bar.closeTime, symbol, source) : null;
+        const asset4hSrc = (mtfByTf && mtfByTf["4h"]) || (tf === "4h" ? candles.slice(0, i + 1) : null);
+        const btcAtTime = Array.isArray(btcSrc) ? btcSrc.filter((c) => c && c.closeTime <= bar.closeTime) : null;
+        const asset4hAtTime = symbol === "BTCUSDT" ? btcAtTime :
+          (Array.isArray(asset4hSrc) ? asset4hSrc.filter((c) => c && c.closeTime <= bar.closeTime) : null);
+        const btcRes = btcAtTime && asset4hAtTime
+          ? BTCContextEngine.evaluate(btcAtTime, asset4hAtTime, "4h", bar.closeTime, symbol, source) : null;
+        const markedEquityForRisk = cash + (position ? position.qty * bar.close : 0);
+        const dailyLossPct = dayStartEquity > 0 ? Math.max(0, (dayStartEquity - markedEquityForRisk) / dayStartEquity * 100) : 0;
+        const weeklyLossPct = weekStartEquity > 0 ? Math.max(0, (weekStartEquity - markedEquityForRisk) / weekStartEquity * 100) : 0;
+        const openPositions = position ? 1 : 0;
+        const totalOpenRiskPct = position && markedEquityForRisk > 0 ? (position.riskBudget / markedEquityForRisk) * 100 : 0;
         const ev = SignalDecisionEngine.evaluateAtIndex({
           symbol, tf, candles, indicators: ind, idx: i,
           mtfResult: mtfRes, btcResult: btcRes, liquidity: histLiq,
           openPosition: position ? { qty: position.qty, entryPrice: position.entryFill } : null,
-          feeBps, slipBps, manualEquity: cash, isDemo, nowMs: bar.closeTime
+          feeBps, slipBps, manualEquity: cash, livePrice: bar.close,
+          dailyLossPct, weeklyLossPct, openPositions, totalOpenRiskPct, isDemo, nowMs: bar.closeTime
         });
         if (!position && ev.validForDecision && ev.action === "BUY" && ev.tradePlan.valid) {
           pendingOrder = {
@@ -2961,7 +3015,16 @@ const BacktestEngine = {
         }
       }
 
+      // Split sınırında açık pozisyonu maliyetleriyle kapat; dönemler arasında taşıma.
+      if (position && ((bar.closeTime >= trainEndTs && position.entryTime <= trainEndTs) ||
+                       (bar.closeTime >= valEndTs && position.entryTime <= valEndTs))) {
+        closeQty(position.qty, bar.closeTime, bar.close * (1 - slipRate - halfSpread), "SPLIT_BOUNDARY");
+      }
+      if (i === candles.length - 1 && position) {
+        closeQty(position.qty, bar.closeTime, bar.close * (1 - slipRate - halfSpread), "WINDOW_END");
+      }
       const eq = cash + (position ? position.qty * bar.close : 0);
+      lastMarkedEquity = eq;
       if (eq > peakEq) peakEq = eq;
       const dd = peakEq > 0 ? ((peakEq - eq) / peakEq) * 100 : 0;
       if (dd > maxDD) maxDD = dd;
@@ -3005,11 +3068,7 @@ const BacktestEngine = {
       oosTradeCount: oosPositions.length,
       engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source,
       liquidityQuality: realLiquidityCount === 0 ? "ESTIMATED_OHLCV" : estimatedLiquidityCount === 0 ? "REAL_HISTORICAL" : "MIXED",
-      walkForwardWindows: [
-        { window: 1, split: "TRAIN", ...sumSplit("TRAIN") },
-        { window: 2, split: "VALIDATION", ...sumSplit("VALIDATION") },
-        { window: 3, split: "TEST", ...sumSplit("TEST") }
-      ],
+      walkForwardWindows: [],
       liquiditySummary: { realLiquidityCount, estimatedLiquidityCount },
       netTotalReturnPct: round(totalReturnPct, 2), cagrPct: round(cagrPct, 2),
       realizedPnl: round(positions.reduce((a, t) => a + t.netPnl, 0), 2), unrealizedPnl: round(unrealizedPnl, 2),
@@ -3106,9 +3165,9 @@ const SelfTestEngine = {
       if (bt.reliable !== false || !bt.historicalWarnings.some((w) => w.includes("ısınma"))) throw new Error("ısınma hatası kaçtı!");
       return "reliable=false (ısınma yetersiz)";
     });
-    test(21, "2D: Backtest event-time equity curve (warmup=250)", "equityPoints=100", () => {
-      const main = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350);
-      const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: main, nowMs: main[349].closeTime + 1000, isDemo: true });
+    test(21, "V10.3: Backtest event-time equity curve (warmup=270)", "equityPoints=100", () => {
+      const main = MarketDataEngine.makeDemo("BTCUSDT", "1h", 370);
+      const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: main, nowMs: main[369].closeTime + 1000, isDemo: true });
       if (!bt.ok || bt.equityCurve.length !== 100) throw new Error(bt.equityCurve.length);
       return `equityPoints=${bt.equityCurve.length}`;
     });
@@ -3309,7 +3368,7 @@ const SelfTestEngine = {
     test(176, "V10.1: BTC verisi eksikse altcoin BUY engellenir", "action!=BUY", () => { const b = MarketDataEngine.makeDemo("LINKUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "LINKUSDT", tf: "1h", rawCandles: b, btcCandles: null, nowMs: b[259].closeTime + 1000, isDemo: true }); if (r.action === "BUY") throw new Error("BUY!"); return r.action; });
     test(177, "V10.1: Kapanmamış mum analiz skorunu değiştirmez", "aynı", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r1 = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[259].closeTime + 1000, isDemo: true, checkStale: false }); const b2 = b.concat([{ openTime: b[259].openTime + TF_MS["1h"], closeTime: b[259].closeTime + TF_MS["1h"], open: b[259].close, high: b[259].close * 1.15, low: b[259].close, close: b[259].close * 1.15, volume: 10000 }]); const r2 = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b2, nowMs: b[259].closeTime + 1000, isDemo: true, checkStale: false }); if (r1.provisionalScore !== r2.provisionalScore) throw new Error("repaint"); return "aynı"; });
     test(178, "V10.1: Backtest liquidityQuality = ESTIMATED_OHLCV", "ESTIMATED_OHLCV", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (bt.liquidityQuality !== "ESTIMATED_OHLCV") throw new Error(bt.liquidityQuality); return bt.liquidityQuality; });
-    test(179, "V10.1: Backtest walkForwardWindows 3 ayrı pencere", "3 pencere", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (!Array.isArray(bt.walkForwardWindows) || bt.walkForwardWindows.length !== 3) throw new Error("err"); return "3"; });
+    test(179, "V10.3: Statik walk-forward kayıtları kaldırıldı", "runWalkForward metodu mevcut", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 350); const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[349].closeTime + 1000, isDemo: true }); if (!Array.isArray(bt.walkForwardWindows) || bt.walkForwardWindows.length !== 0 || typeof BacktestEngine.runWalkForward !== "function") throw new Error("fake WF remains"); return "rolling method ready"; });
     test(180, "V10.1: 250 mum altı MTF güvenilir sayılmaz", "available=false", () => { const s = MarketDataEngine.makeDemo("BTCUSDT", "1d", 200); const m = MultiTimeframeEngine.evaluate({ "1d": s, "4h": s, "1h": s, "15m": s }, s[199].closeTime, "BTCUSDT"); if (m.available) throw new Error("geçti"); return "false"; });
     test(181, "V10.1: Backtest look-ahead bias yok", "fark=0", () => { const full = MarketDataEngine.makeDemo("BTCUSDT", "1h", 320); const r1 = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: full.slice(0, 270), nowMs: full[269].closeTime + 1000, isDemo: true, checkStale: false }); const ind = IndicatorEngine.computeAll(full, "BTCUSDT", "1h", false, "DEMO"); const r2 = SignalDecisionEngine.evaluateAtIndex({ symbol: "BTCUSDT", tf: "1h", candles: full, indicators: ind, idx: 269, isDemo: true }); if (!approx(r1.indicatorsSnapshot.rsi14, r2.indicatorsSnapshot.rsi14, 1e-8)) throw new Error("sızıntı"); return "0"; });
     test(182, "V10.1: RSI referans sınırları (Wilder 14)", "100/0/50", () => { if (IndicatorEngine.rsi(Array.from({ length: 30 }, (_, i) => 10 + i), 14)[29] !== 100) throw new Error("up"); if (IndicatorEngine.rsi(Array.from({ length: 30 }, (_, i) => 50 - i), 14)[29] !== 0) throw new Error("dn"); return "ok"; });
