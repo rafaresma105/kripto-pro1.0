@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kripto-pro-v9-shell-1';
+const CACHE_NAME = 'kripto-pro-v10-shell-1';
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 const BYPASS_API_HOSTS = ["api.binance.com", "data-api.binance.vision"];
 
