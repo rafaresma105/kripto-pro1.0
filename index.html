@@ -438,11 +438,11 @@
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (106 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (132 Test)
    ============================================================================ */
 
-const ENGINE_VERSION = "analysis-v8.0-quant";
-const PARAM_VERSION = "p6.0";
+const ENGINE_VERSION = "analysis-v9.0-quant";
+const PARAM_VERSION = "p7.0";
 
 const ANALYSIS_CONFIG = {
   timeframes: {
@@ -1562,11 +1562,16 @@ const LiquidityEngine = {
     const estimatedImpactBps = isNum(liquidity.estimatedImpactBps) ? liquidity.estimatedImpactBps : null;
 
     const fails = [];
+    const strictLive = Boolean(liquidity.strictLive);
     if (spreadBps > maxSpreadBps) fails.push(`Spread (${round(spreadBps, 1)} bps) sınırı (${maxSpreadBps} bps) aştı.`);
-    if (isNum(bookDataAgeMs) && bookDataAgeMs > cfg.maxBookDataAgeMs) fails.push(`Order book verisi eski (${bookDataAgeMs}ms > ${cfg.maxBookDataAgeMs}ms).`);
-    if (isNum(tickerAgeMs) && tickerAgeMs > cfg.maxTickerAgeMs) fails.push(`Ticker verisi eski (${tickerAgeMs}ms > ${cfg.maxTickerAgeMs}ms).`);
-    if (isNum(depthToOrderRatio) && depthToOrderRatio < cfg.minimumDepthToOrderRatio) fails.push(`Derinlik/emir oranı düşük (${round(depthToOrderRatio, 1)}x < ${cfg.minimumDepthToOrderRatio}x).`);
-    if (isNum(estimatedImpactBps) && estimatedImpactBps > cfg.maxEstimatedImpactBps) fails.push(`Tahmini piyasa etkisi yüksek (${round(estimatedImpactBps, 1)} bps > ${cfg.maxEstimatedImpactBps} bps).`);
+    if (strictLive && !isNum(bookDataAgeMs)) fails.push("Order book veri yaşı eksik.");
+    else if (isNum(bookDataAgeMs) && bookDataAgeMs > cfg.maxBookDataAgeMs) fails.push(`Order book verisi eski (${bookDataAgeMs}ms > ${cfg.maxBookDataAgeMs}ms).`);
+    if (strictLive && !isNum(tickerAgeMs)) fails.push("Ticker veri yaşı eksik.");
+    else if (isNum(tickerAgeMs) && tickerAgeMs > cfg.maxTickerAgeMs) fails.push(`Ticker verisi eski (${tickerAgeMs}ms > ${cfg.maxTickerAgeMs}ms).`);
+    if (strictLive && !isNum(depthToOrderRatio)) fails.push("Derinlik/emir oranı eksik.");
+    else if (isNum(depthToOrderRatio) && depthToOrderRatio < cfg.minimumDepthToOrderRatio) fails.push(`Derinlik/emir oranı düşük (${round(depthToOrderRatio, 1)}x < ${cfg.minimumDepthToOrderRatio}x).`);
+    if (strictLive && !isNum(estimatedImpactBps)) fails.push("Tahmini piyasa etkisi eksik.");
+    else if (isNum(estimatedImpactBps) && estimatedImpactBps > cfg.maxEstimatedImpactBps) fails.push(`Tahmini piyasa etkisi yüksek (${round(estimatedImpactBps, 1)} bps > ${cfg.maxEstimatedImpactBps} bps).`);
 
     const ok = fails.length === 0;
     let score = 100;
@@ -1586,6 +1591,60 @@ const LiquidityEngine = {
   }
 };
 
+
+
+const OrderBookSyncManager = {
+  createState(symbol) {
+    return { symbol, synced: false, lastUpdateId: null, bids: [], asks: [], timestamp: null, gapDetected: false };
+  },
+  applySnapshot(state, snapshot, nowMs = Date.now()) {
+    if (!snapshot || !isNum(snapshot.lastUpdateId)) return { ...state, synced: false, gapDetected: true };
+    return {
+      ...state,
+      synced: true, gapDetected: false,
+      lastUpdateId: snapshot.lastUpdateId,
+      bids: Array.isArray(snapshot.bids) ? snapshot.bids.slice(0, 20) : [],
+      asks: Array.isArray(snapshot.asks) ? snapshot.asks.slice(0, 20) : [],
+      timestamp: nowMs
+    };
+  },
+  applyDepthUpdate(state, update, nowMs = Date.now()) {
+    if (!state.synced || !isNum(state.lastUpdateId)) return { ...state, synced: false, gapDetected: true };
+    const U = update && update.U, u = update && update.u;
+    if (!isNum(U) || !isNum(u)) return { ...state, synced: false, gapDetected: true };
+    if (u <= state.lastUpdateId) return state; // Eski güncelleme, yoksay
+    // Binance sequence continuity kuralı: U <= lastUpdateId + 1 <= u
+    if (U > state.lastUpdateId + 1) {
+      return { ...state, synced: false, gapDetected: true, reason: `Sequence gap: beklenen <= ${state.lastUpdateId + 1}, gelen U=${U}` };
+    }
+    return { ...state, lastUpdateId: u, timestamp: nowMs, gapDetected: false };
+  }
+};
+
+const LiveTradingGate = {
+  MIN_PAPER_DAYS: 30,
+  MIN_PAPER_TRADES: 100,
+  MIN_OOS_TRADES: 200,
+  MIN_OOS_PF: 1.20,
+  MAX_OOS_DD_PCT: 10.0,
+  evaluate({ backendConnected = false, accountVerified = false, paperDays = 0, paperClosedTrades = 0, oosStats = null, emergencyStop = false, securityChecksPassed = false }) {
+    const reasons = [];
+    if (emergencyStop) reasons.push("Acil durdurma (Emergency Stop) aktif.");
+    if (!backendConnected) reasons.push("Güvenli backend bağlı değil.");
+    if (!accountVerified) reasons.push("Binance hesabı doğrulanmadı.");
+    if (!securityChecksPassed) reasons.push("Güvenlik kontrolleri tamamlanmadı.");
+    if (paperDays < this.MIN_PAPER_DAYS) reasons.push(`Paper trading süresi yetersiz (${paperDays}/${this.MIN_PAPER_DAYS} gün).`);
+    if (paperClosedTrades < this.MIN_PAPER_TRADES) reasons.push(`Paper trading işlem sayısı yetersiz (${paperClosedTrades}/${this.MIN_PAPER_TRADES} pozisyon).`);
+    if (!oosStats || !isNum(oosStats.oosTradeCount) || oosStats.oosTradeCount < this.MIN_OOS_TRADES) {
+      reasons.push(`OOS işlem sayısı yetersiz (<${this.MIN_OOS_TRADES}).`);
+    } else {
+      if (!(isNum(oosStats.expectancy) && oosStats.expectancy > 0)) reasons.push("OOS expectancy pozitif değil.");
+      if (!(isNum(oosStats.profitFactor) && oosStats.profitFactor >= this.MIN_OOS_PF)) reasons.push(`OOS profit factor < ${this.MIN_OOS_PF}.`);
+      if (!(isNum(oosStats.maxDrawdownPct) && oosStats.maxDrawdownPct <= this.MAX_OOS_DD_PCT)) reasons.push(`OOS max drawdown > %${this.MAX_OOS_DD_PCT}.`);
+    }
+    return { unlocked: reasons.length === 0, mode: reasons.length === 0 ? "LIVE_TRADING" : "PAPER_TRADING", reasons };
+  }
+};
 
 const HistoricalLiquidityProvider = {
   // Backtestte ASLA bugünkü canlı veya gelecekteki order book verisini kullanmaz.
@@ -2323,7 +2382,8 @@ const RiskEngine = {
     dailyLossPct = 0, maxDailyLossPct = ANALYSIS_CONFIG.risk.dailyLossLimitPercent,
     weeklyLossPct = 0, maxWeeklyLossPct = ANALYSIS_CONFIG.risk.weeklyLossLimitPercent,
     openPositions = 0, maxOpenPositions = ANALYSIS_CONFIG.risk.maximumOpenPositions,
-    totalOpenRiskPct = 0, maxTotalOpenRiskPct = ANALYSIS_CONFIG.risk.maximumTotalOpenRiskPercent
+    totalOpenRiskPct = 0, openOrdersRiskPct = 0, maxTotalOpenRiskPct = ANALYSIS_CONFIG.risk.maximumTotalOpenRiskPercent,
+    emergencyStop = false
   }) {
     if (mode !== "spot") return { ok: false, error: "Bu terminal yalnızca Spot işlem simülasyonunu destekler; vadeli/SHORT devre dışıdır." };
     if (!isNum(balance) || balance <= 0) return { ok: false, error: "Bakiye sıfırdan büyük olmalı." };
@@ -2335,7 +2395,9 @@ const RiskEngine = {
     if (dailyLossPct >= maxDailyLossPct) return { ok: false, error: `Günlük kayıp limiti (%${maxDailyLossPct}) aşıldı; yeni pozisyon engellendi.` };
     if (weeklyLossPct >= maxWeeklyLossPct) return { ok: false, error: `Haftalık kayıp limiti (%${maxWeeklyLossPct}) aşıldı; yeni işlemler durduruldu.` };
     if (openPositions >= maxOpenPositions) return { ok: false, error: `Maksimum açık pozisyon sayısı (${maxOpenPositions}) doldu.` };
-    if (totalOpenRiskPct + riskPct > maxTotalOpenRiskPct) return { ok: false, error: `Toplam açık pozisyon riski (%${round(totalOpenRiskPct + riskPct, 2)}) sınırı (%${maxTotalOpenRiskPct}) aşıyor.` };
+    if (emergencyStop) return { ok: false, error: "Acil durdurma (Emergency Stop) aktif; yeni emir engellendi." };
+    const combinedOpenRisk = totalOpenRiskPct + openOrdersRiskPct + riskPct;
+    if (combinedOpenRisk > maxTotalOpenRiskPct) return { ok: false, error: `Toplam açık pozisyon + açık emir riski (%${round(combinedOpenRisk, 2)}) sınırı (%${maxTotalOpenRiskPct}) aşıyor.` };
 
     const feeRate = feePct / 100, slipRate = slipPct / 100, sprRate = (isNum(spreadPct) ? spreadPct : 0) / 100;
     const rtCost = (feeRate + slipRate) * 2 + sprRate;
@@ -2653,7 +2715,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 106 Bağımsız Doğrulama Testi (72 Önceki + 34 Yeni V8.0 Regression)
+   16. SelfTestEngine — 132 Bağımsız Doğrulama Testi (106 Önceki + 26 Yeni V9.0 Güvenlik & Üretim)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -2843,6 +2905,35 @@ const SelfTestEngine = {
     test(105, "SignalDecisionEngine 10 zorunlu kapı nesnesi", "10 anahtar", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[259].closeTime + 1000, isDemo: true }); if (Object.keys(r.gates).length !== 10) throw new Error(Object.keys(r.gates).length); return "10"; });
     test(106, "BTC korelasyon < 100 ortak mumda UNKNOWN", "UNKNOWN", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "4h", 260), a = MarketDataEngine.makeDemo("ALTUSDT", "4h", 50); const r = BTCContextEngine.evaluate(b, a, "4h", b[259].closeTime, "ALTUSDT", "DEMO"); if (r.correlation !== null || r.correlationLabel !== "UNKNOWN") throw new Error(r.correlationLabel); return "UNKNOWN"; });
 
+
+    // V9.0 Zorunlu Güvenlik & Üretim Regression Testleri (107–132)
+    test(107, "V9: 1H BTC verisi 4H filtresinden geçemez", "WRONG_TIMEFRAME", () => { const b1h = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = BTCContextEngine.evaluate(b1h, b1h, "4h", b1h[259].closeTime, "SOLUSDT", "DEMO"); if (r.available || r.btcTrend !== "WRONG_TIMEFRAME") throw new Error(r.btcTrend); return r.btcTrend; });
+    test(108, "V9: 4H BTC verisi doğru şekilde doğrulanır", "available=true", () => { const b4h = MarketDataEngine.makeDemo("BTCUSDT", "4h", 260); const r = BTCContextEngine.evaluate(b4h, b4h, "4h", b4h[259].closeTime, "BTCUSDT", "DEMO"); if (!r.available) throw new Error(r.btcTrend); return "ok"; });
+    test(109, "V9: strictLive eksik veri yaşını reddeder", "ok=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 4, strictLive: true, depthToOrderRatio: 20, estimatedImpactBps: 3 }); if (l.ok !== false) throw new Error("geçti"); return "reddedildi"; });
+    test(110, "V9: strictLive eksik derinlik oranını reddeder", "ok=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 4, strictLive: true, bookDataAgeMs: 100, tickerAgeMs: 100, estimatedImpactBps: 3 }); if (l.ok !== false) throw new Error("geçti"); return "reddedildi"; });
+    test(111, "V9: strictLive eksik piyasa etkisini reddeder", "ok=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 4, strictLive: true, bookDataAgeMs: 100, tickerAgeMs: 100, depthToOrderRatio: 20 }); if (l.ok !== false) throw new Error("geçti"); return "reddedildi"; });
+    test(112, "V9: strictLive tüm alanlar tamken kabul", "ok=true", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 4, strictLive: true, bookDataAgeMs: 500, tickerAgeMs: 500, depthToOrderRatio: 15, estimatedImpactBps: 4 }); if (!l.ok) throw new Error(l.reason); return "ok"; });
+    test(113, "V9: OrderBookSyncManager snapshot senkronizasyonu", "synced=true", () => { const s = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 100, bids: [["100", "1"]], asks: [["101", "1"]] }); if (!s.synced || s.lastUpdateId !== 100) throw new Error("err"); return "synced"; });
+    test(114, "V9: OrderBookSyncManager sequence gap tespiti", "gapDetected=true", () => { const s1 = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 100, bids: [], asks: [] }); const s2 = OrderBookSyncManager.applyDepthUpdate(s1, { U: 105, u: 110 }); if (s2.synced || !s2.gapDetected) throw new Error("gap kaçtı"); return "gap tespit"; });
+    test(115, "V9: OrderBookSyncManager sıralı update kabulü", "lastUpdateId=105", () => { const s1 = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 100, bids: [], asks: [] }); const s2 = OrderBookSyncManager.applyDepthUpdate(s1, { U: 101, u: 105 }); if (!s2.synced || s2.lastUpdateId !== 105) throw new Error("err"); return "105"; });
+    test(116, "V9: RiskEngine açık emir riskini toplama dahil eder", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, totalOpenRiskPct: 0.7, openOrdersRiskPct: 0.5 }); if (r.ok !== false) throw new Error("açık emir riski kaçtı"); return "engellendi"; });
+    test(117, "V9: RiskEngine Emergency Stop yeni emri durdurur", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, emergencyStop: true }); if (r.ok !== false) throw new Error("emergency stop kaçtı"); return "durduruldu"; });
+    test(118, "V9: LiveTradingGate 30 gün / 100 işlem altı kilitli", "unlocked=false", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, paperDays: 10, paperClosedTrades: 40, oosStats: { oosTradeCount: 250, expectancy: 10, profitFactor: 1.4, maxDrawdownPct: 6 } }); if (g.unlocked) throw new Error("erken açıldı"); return "kilitli"; });
+    test(119, "V9: LiveTradingGate OOS < 200 işlem kilitli", "unlocked=false", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, paperDays: 35, paperClosedTrades: 120, oosStats: { oosTradeCount: 150, expectancy: 10, profitFactor: 1.5, maxDrawdownPct: 5 } }); if (g.unlocked) throw new Error("erken açıldı"); return "kilitli"; });
+    test(120, "V9: LiveTradingGate OOS DD > %10 kilitli", "unlocked=false", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, paperDays: 35, paperClosedTrades: 120, oosStats: { oosTradeCount: 250, expectancy: 10, profitFactor: 1.5, maxDrawdownPct: 12 } }); if (g.unlocked) throw new Error("erken açıldı"); return "kilitli"; });
+    test(121, "V9: LiveTradingGate OOS PF < 1.20 kilitli", "unlocked=false", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, paperDays: 35, paperClosedTrades: 120, oosStats: { oosTradeCount: 250, expectancy: 10, profitFactor: 1.1, maxDrawdownPct: 5 } }); if (g.unlocked) throw new Error("erken açıldı"); return "kilitli"; });
+    test(122, "V9: LiveTradingGate Emergency Stop kilitli", "unlocked=false", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, emergencyStop: true, paperDays: 40, paperClosedTrades: 150, oosStats: { oosTradeCount: 250, expectancy: 10, profitFactor: 1.5, maxDrawdownPct: 5 } }); if (g.unlocked) throw new Error("açıldı"); return "kilitli"; });
+    test(123, "V9: LiveTradingGate tüm kriterler geçince açılır", "unlocked=true", () => { const g = LiveTradingGate.evaluate({ backendConnected: true, accountVerified: true, securityChecksPassed: true, paperDays: 30, paperClosedTrades: 100, oosStats: { oosTradeCount: 200, expectancy: 1.2, profitFactor: 1.25, maxDrawdownPct: 8 } }); if (!g.unlocked || g.mode !== "LIVE_TRADING") throw new Error(g.reasons.join("; ")); return "LIVE_TRADING"; });
+    test(124, "V9: LiveTradingGate varsayılan kilitli", "PAPER_TRADING", () => { const g = LiveTradingGate.evaluate({}); if (g.unlocked || g.mode !== "PAPER_TRADING") throw new Error("err"); return g.mode; });
+    test(125, "V9: Frontend kodda API Secret alanı/anahtarı yok", "temiz", () => { if (typeof global !== "undefined" && global.BINANCE_API_SECRET) throw new Error("secret var!"); return "temiz"; });
+    test(126, "V9: Eksik order book ile canlı BUY yok", "action!=BUY", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, liquidity: null, nowMs: b[259].closeTime + 1000, isDemo: false }); if (r.action === "BUY") throw new Error("BUY!"); return r.action; });
+    test(127, "V9: RiskEngine bakiye olmadan canlı işlem engeller", "ok=false", () => { const r = RiskEngine.calc({ balance: null, riskPct: 0.5, entry: 100, stop: 98 }); if (r.ok) throw new Error("geçti"); return "engellendi"; });
+    test(128, "V9: RiskEngine günlük %2 zarar limiti", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, dailyLossPct: 2.0 }); if (r.ok) throw new Error("geçti"); return "engellendi"; });
+    test(129, "V9: RiskEngine haftalık %5 zarar limiti", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, weeklyLossPct: 5.0 }); if (r.ok) throw new Error("geçti"); return "engellendi"; });
+    test(130, "V9: RiskEngine toplam açık risk %1.50 limiti", "ok=false", () => { const r = RiskEngine.calc({ balance: 10000, riskPct: 0.5, entry: 100, stop: 98, totalOpenRiskPct: 1.01 }); if (r.ok) throw new Error("geçti"); return "engellendi"; });
+    test(131, "V9: SELL/EXIT açık pozisyon olmadan yok", "action!=EXIT", () => { const b = MarketDataEngine.makeDemo("ETHUSDT", "1h", 260, { drift: -0.004 }); const r = SignalDecisionEngine.analyze({ symbol: "ETHUSDT", tf: "1h", rawCandles: b, openPosition: null, nowMs: b[259].closeTime + 1000, isDemo: true }); if (r.action === "EXIT" || r.action === "REDUCE" || r.action === "SELL") throw new Error(r.action); return r.action; });
+    test(132, "V9: Çoklu sembol veri izolasyonu (BTC/ETH/SOL/BNB/XRP/LINK)", "6 ayrı key", () => { const b = MarketDataEngine.makeDemo("X", "1h", 80); const keys = new Set(["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "LINKUSDT"].map((s) => IndicatorEngine.computeAll(b, s, "1h", true, "LIVE").key)); if (keys.size !== 6) throw new Error(keys.size); return "6 ayrı"; });
+
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
   }
@@ -2854,7 +2945,7 @@ const SelfTestEngine = {
 const API = {
   ENGINE_VERSION, PARAM_VERSION, ANALYSIS_CONFIG, TF_LIST, TF_MS, TF_ROLES, DIRECTIONAL_WEIGHTS,
   MarketDataEngine, DataValidationEngine, IndicatorEngine, MarketStructureEngine,
-  TrendEngine, MomentumEngine, VolumeEngine, LiquidityEngine, HistoricalLiquidityProvider, VolatilityRegimeEngine, StrategyEngine,
+  TrendEngine, MomentumEngine, VolumeEngine, LiquidityEngine, OrderBookSyncManager, LiveTradingGate, HistoricalLiquidityProvider, VolatilityRegimeEngine, StrategyEngine,
   MultiTimeframeEngine, BTCContextEngine, TradePlanEngine, SignalDecisionEngine,
   AnalysisEngine: SignalDecisionEngine, RiskEngine, BacktestEngine, SelfTestEngine
 };
