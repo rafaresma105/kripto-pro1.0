@@ -1,5 +1,13 @@
-const CACHE_NAME = 'kripto-pro-v7-shell-1';
+const CACHE_NAME = 'kripto-pro-v8-shell-1';
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
+const BYPASS_API_HOSTS = ["api.binance.com", "data-api.binance.vision"];
+
+function isBinanceApiUrl(url) {
+  const host = String(url.hostname || "").toLowerCase();
+  return BYPASS_API_HOSTS.some((h) => host === h || host.endsWith("." + h)) ||
+    host.includes("binance.com") ||
+    host.includes("binance.vision");
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -21,10 +29,18 @@ self.addEventListener("fetch", (event) => {
   let url;
   try { url = new URL(req.url); } catch (_) { return; }
 
-  // Canlı Binance API isteklerini asla önbelleğe alma
-  if (url.hostname.includes("binance.com")) return;
+  // Binance REST/alternatif API isteklerini asla önbelleğe alma ve HTML fallback döndürme
+  if (isBinanceApiUrl(url)) {
+    event.respondWith(
+      fetch(req, { cache: "no-store" }).catch(() => new Response(
+        JSON.stringify({ error: "API_OFFLINE", message: "Canlı Binance API bağlantısı başarısız." }),
+        { status: 503, headers: { "Content-Type": "application/json" } }
+      ))
+    );
+    return;
+  }
 
-  // Network-first: güncel HTML/JS her zaman önceliklidir, çevrimdışıysa önbellekten döner
+  // Network-first: yalnızca aynı origin shell dosyaları önbelleğe alınır
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -34,7 +50,16 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((m) => m || caches.match("./index.html")))
+      .catch(() => caches.match(req).then((m) => {
+        if (m) return m;
+        if (req.mode === "navigate" || (req.headers.get("accept") || "").includes("text/html")) {
+          return caches.match("./index.html");
+        }
+        return new Response(
+          JSON.stringify({ error: "OFFLINE", message: "Kaynak çevrimdışı modda bulunamadı." }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        );
+      }))
   );
 });
 
