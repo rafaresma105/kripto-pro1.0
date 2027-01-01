@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Kripto Pro" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>Kripto Pro 3.0 — Kantitatif Analiz Terminali</title>
+  <title>Kripto Pro V10.3 — Kantitatif Analiz Terminali</title>
   <style>
     :root {
       --bg: #0b0e14;
@@ -347,7 +347,7 @@
         <div class="brand">
           <div class="brand-mark">KP</div>
           <div class="brand-text">
-            <span class="brand-name">Kripto Pro 3.0</span>
+            <span class="brand-name">Kripto Pro V10.3</span>
             <span class="brand-sub">
               <span id="updatedText" class="mono">Hazır</span>
               <span id="wsText" class="mono">· WS: KAPALI</span>
@@ -441,8 +441,8 @@
    SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (215 Test)
    ============================================================================ */
 
-const ENGINE_VERSION = "analysis-v10.2-public-spot";
-const PARAM_VERSION = "p8.2";
+const ENGINE_VERSION = "analysis-v10.3-public-spot";
+const PARAM_VERSION = "p8.3";
 
 const ANALYSIS_CONFIG = {
   timeframes: {
@@ -563,7 +563,9 @@ const ANALYSIS_CONFIG = {
   },
 
   backtest: {
-    minWarmupBars: 270
+    minWarmupBars: 270,
+    walkForwardMinBars: 420,
+    walkForwardStepFraction: 0.20
   }
 };
 
@@ -1648,9 +1650,13 @@ const OrderBookSyncManager = {
   },
 
   bufferEvent(state, evt) {
-    const next = { ...state, buffer: state.buffer.slice(-200) };
-    next.buffer.push(evt);
-    return next;
+    const buffer = Array.isArray(state.buffer) ? state.buffer.slice() : [];
+    buffer.push(evt);
+    if (buffer.length > 5000) {
+      return { ...state, synced: false, gapDetected: true, bufferOverflow: true,
+        buffer: buffer.slice(-5000), reason: "Depth buffer kapasitesi aşıldı; yeni snapshot gerekli." };
+    }
+    return { ...state, buffer, synced: false, reason: "Snapshot öncesi depth olayı buffer'a alındı." };
   },
 
   applySnapshot(state, snapshot, nowMs = Date.now()) {
@@ -1664,25 +1670,28 @@ const OrderBookSyncManager = {
       ...state,
       synced: true, gapDetected: false, reason: null,
       lastUpdateId: snapshot.lastUpdateId,
-      bids, asks, timestamp: nowMs, buffer: []
+      bids, asks, timestamp: nowMs, lastDepthReceivedAtMs: nowMs,
+      buffer: [], bufferOverflow: false
     };
-    // Binance resmi kuralı: buffered olaylardan u <= lastUpdateId olanları atla,
-    // ilk uygulanacak olay U <= lastUpdateId + 1 && u >= lastUpdateId + 1 olmalı.
+    // Snapshot yanıtı geldiği anda state.buffer içindeki güncel olayları replay et.
+    const buffered = (Array.isArray(state.buffer) ? state.buffer.slice() : [])
+      .filter((evt) => evt && isNum(evt.U) && isNum(evt.u))
+      .sort((a, b) => a.U - b.U || a.u - b.u);
     let firstApplied = false;
-    for (const evt of state.buffer) {
-      const U = evt && evt.U, u = evt && evt.u;
-      if (!isNum(U) || !isNum(u)) continue;
+    for (let i = 0; i < buffered.length; i++) {
+      const evt = buffered[i], U = evt.U, u = evt.u;
       if (u <= next.lastUpdateId) continue;
       if (!firstApplied) {
         if (!(U <= next.lastUpdateId + 1 && u >= next.lastUpdateId + 1)) {
-          return { ...next, synced: false, gapDetected: true, reason: `İlk buffer sync hatası: lastUpdateId=${next.lastUpdateId}, U=${U}, u=${u}` };
+          return { ...next, synced: false, gapDetected: true, bids: new Map(), asks: new Map(),
+            buffer: buffered.slice(i), reason: `İlk buffer sync hatası: lastUpdateId=${next.lastUpdateId}, U=${U}, u=${u}` };
         }
         firstApplied = true;
       }
       next = this.applyDepthUpdate(next, evt, nowMs);
-      if (!next.synced) return next;
+      if (!next.synced) return { ...next, buffer: buffered.slice(i + 1) };
     }
-    return next;
+    return { ...next, buffer: [] };
   },
 
   applyDepthUpdate(state, update, nowMs = Date.now()) {
@@ -1695,7 +1704,9 @@ const OrderBookSyncManager = {
     }
     if (u <= state.lastUpdateId) return state; // Eski olay, yoksay
     if (U > state.lastUpdateId + 1) {
-      return { ...state, synced: false, gapDetected: true, bids: new Map(), asks: new Map(), reason: `Sequence gap: beklenen <= ${state.lastUpdateId + 1}, gelen U=${U}` };
+      return { ...state, synced: false, gapDetected: true, bids: new Map(), asks: new Map(),
+        buffer: [ ...(Array.isArray(state.buffer) ? state.buffer : []), update ],
+        reason: `Sequence gap: beklenen <= ${state.lastUpdateId + 1}, gelen U=${U}` };
     }
     const bids = new Map(state.bids), asks = new Map(state.asks);
     this._applyLevels(bids, update.b);
@@ -1763,7 +1774,7 @@ const OrderBookSyncManager = {
       bookDataAgeMs,
       lastDepthReceivedAtMs: state.lastDepthReceivedAtMs || state.timestamp,
       tickerAgeMs: null, // BookTicker yaşı yalnızca gerçek @bookTicker mesajından ayrı ölçülür!
-      source: "REAL_ORDERBOOK"
+      source: "REAL_ORDERBOOK", snapshotUpdateId: state.lastUpdateId
     };
   }
 };
@@ -2197,7 +2208,13 @@ const MultiTimeframeEngine = {
       details[tf] = {
         available: true, role: TF_ROLES[tf], score: tfScore, barCount: val.candles.length, requiredBars: minB,
         lastCloseTime: bar.closeTime, close: bar.close, ema20: e20, ema50: e50, ema200: e200, ema200Slope,
-        adx, macdHist, rsi: ind.rsi14[last], macroBull, strongBear, entryConfirmed,
+        adx, macdHist, rsi: ind.rsi14[last],
+        prevRsi: last > 0 ? ind.rsi14[last - 1] : null,
+        rvol: ind.rvol20[last],
+        prevMacdHist: last > 0 ? ind.macd.hist[last - 1] : null,
+        bbLower: ind.bb.lower[last], prevBbLower: last > 0 ? ind.bb.lower[last - 1] : null,
+        bbUpper: ind.bb.upper[last], prevClose: last > 0 ? val.candles[last - 1].close : null,
+        macroBull, strongBear, entryConfirmed,
         trendScore: tr.score, momentumScore: mo.score, structure: st.state,
         direction: tfScore >= 60 ? "Yukarı" : tfScore <= 40 ? "Aşağı" : "Karışık"
       };
@@ -2209,8 +2226,11 @@ const MultiTimeframeEngine = {
     const avg = complete && wTot > 0 ? round(wSum / wTot, 1) : null;
     const d1Bear = Boolean(details["1d"] && details["1d"].available && (details["1d"].strongBear || details["1d"].trendScore <= 38));
     const h4Bear = Boolean(details["4h"] && details["4h"].available && (details["4h"].strongBear || details["4h"].trendScore <= 38));
+    const d1Bull = Boolean(details["1d"] && details["1d"].available && (details["1d"].macroBull || details["1d"].trendScore >= 62));
+    const h4Bull = Boolean(details["4h"] && details["4h"].available && details["4h"].trendScore >= 62);
     const h1Bull = Boolean(details["1h"] && details["1h"].available && details["1h"].trendScore >= 60);
-    const criticalConflict = Boolean((d1Bear && h1Bull) || (h4Bear && h1Bull));
+    const h1Bear = Boolean(details["1h"] && details["1h"].available && details["1h"].trendScore <= 40);
+    const criticalConflict = Boolean((d1Bear && (h4Bull || h1Bull)) || (h4Bear && h1Bull) || (d1Bull && h4Bear) || (h4Bull && h1Bear));
     const bull = scores.filter((s) => s >= 60).length, bear = scores.filter((s) => s <= 40).length;
     const counterTrendRisk = Boolean(details["1d"] && details["1d"].available && details["1d"].strongBear && details["15m"] && details["15m"].available && details["15m"].score >= 55);
     return {
