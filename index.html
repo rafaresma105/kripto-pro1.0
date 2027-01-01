@@ -1581,12 +1581,12 @@ const LiquidityEngine = {
       };
     }
     const refNow = isNum(nowMs) ? nowMs : Date.now();
-    const bookDataAgeMs = isNum(liquidity.bookDataAgeMs)
-      ? liquidity.bookDataAgeMs
-      : (isNum(liquidity.bookTimestamp) ? Math.max(0, refNow - liquidity.bookTimestamp) : null);
-    const tickerAgeMs = isNum(liquidity.tickerAgeMs)
-      ? liquidity.tickerAgeMs
-      : (isNum(liquidity.tickerTimestamp) ? Math.max(0, refNow - liquidity.tickerTimestamp) : null);
+    const bookDataAgeMs = isNum(liquidity.bookTimestamp)
+      ? Math.max(0, refNow - liquidity.bookTimestamp)
+      : (isNum(liquidity.bookDataAgeMs) ? liquidity.bookDataAgeMs : null);
+    const tickerAgeMs = isNum(liquidity.tickerTimestamp)
+      ? Math.max(0, refNow - liquidity.tickerTimestamp)
+      : (isNum(liquidity.tickerAgeMs) ? liquidity.tickerAgeMs : null);
 
     let depthToOrderRatio = isNum(liquidity.depthToOrderRatio) ? liquidity.depthToOrderRatio : null;
     if (depthToOrderRatio === null && isNum(liquidity.availableDepthNotional) && isNum(orderNotional) && orderNotional > 0) {
@@ -1693,7 +1693,12 @@ const OrderBookSyncManager = {
         firstApplied = true;
       }
       next = this.applyDepthUpdate(next, evt, nowMs);
-      if (!next.synced) return { ...next, buffer: buffered.slice(i + 1) };
+      if (!next.synced) {
+        const remaining = [...(Array.isArray(next.buffer) ? next.buffer : []), ...buffered.slice(i + 1)];
+        const unique = new Map();
+        for (const item of remaining) unique.set(`${item.U}:${item.u}`, item);
+        return { ...next, buffer: Array.from(unique.values()).sort((a, b) => a.U - b.U || a.u - b.u) };
+      }
     }
     return { ...next, buffer: [] };
   },
@@ -2047,7 +2052,7 @@ const StrategyEngine = {
     const setup1h = setupMtf["1h"] && setupMtf["1h"].available ? setupMtf["1h"] : null;
     const ema20 = setup1h ? setup1h.ema20 : (ind && ind.ema20 ? ind.ema20[idx] : null);
     const ema50 = setup1h ? setup1h.ema50 : (ind && ind.ema50 ? ind.ema50[idx] : null);
-    const atr = ind && ind.atr14 ? ind.atr14[idx] : null;
+    const atr = setup1h ? setup1h.atr : (ind && ind.atr14 ? ind.atr14[idx] : null);
     const rsi = setup1h ? setup1h.rsi : (ind && ind.rsi14 ? ind.rsi14[idx] : null);
     const macdH = setup1h ? setup1h.macdHist : (ind && ind.macd && ind.macd.hist ? ind.macd.hist[idx] : null);
     const prevMacdH = setup1h ? setup1h.prevMacdHist : (ind && ind.macd && ind.macd.hist && idx > 0 ? ind.macd.hist[idx - 1] : null);
@@ -2071,7 +2076,8 @@ const StrategyEngine = {
     if (isNum(rsi) && !(rsi >= 52 && rsi <= 68)) fails.push(`1H RSI (${round(rsi, 1)}) 52–68 aralığında değil.`);
     if (isNum(macdH) && (macdH <= 0 || (isNum(prevMacdH) && macdH < prevMacdH))) fails.push("MACD histogram pozitif veya güçlenmiyor.");
     if (isNum(rvol) && rvol < vMin) fails.push(`RVOL (${round(rvol, 2)}) < ${vMin}.`);
-    if (structure && structure.state !== "YUKARI_YAPI") fails.push("Onaylı piyasa yapısı HH/HL değil.");
+    const setupStructure = setup1h ? setup1h.structure : (structure ? structure.state : null);
+    if (setupStructure && setupStructure !== "YUKARI_YAPI") fails.push("1H onaylı piyasa yapısı HH/HL değil.");
     if (isNum(adx) && adx < adxMin && !(mtf["4h"] && mtf["4h"].available && mtf["4h"].adx >= adxMin)) fails.push(`ADX < ${adxMin}.`);
     if (isNum(setupClose) && isNum(ema20) && isNum(atr) && atr > 0 && (setupClose - ema20) > 2.5 * atr) fails.push("1H kapanış EMA20'den aşırı uzaklaştı (>2.5 ATR), kovalanmıyor.");
     if (mtf["15m"] && mtf["15m"].available && !mtf["15m"].entryConfirmed) fails.push("15M giriş teyidi alınmadı.");
@@ -2142,6 +2148,7 @@ const StrategyEngine = {
     const lo = setup1h ? setup1h.bbLower : ind.bb.lower[idx], prevLo = setup1h ? setup1h.prevBbLower : ind.bb.lower[idx - 1], up = setup1h ? setup1h.bbUpper : ind.bb.upper[idx];
     const adx1h = setup1h ? setup1h.adx : ind.adx14.adx[idx], rvol = setup1h ? setup1h.rvol : ind.rvol20[idx];
     const c = setup1h ? setup1h.close : ind.closes[idx], prevC = setup1h ? setup1h.prevClose : ind.closes[idx - 1];
+    const setupOpen = setup1h ? setup1h.open : (cur ? cur.open : null);
     const regimeName = ctx.regimeName || "UNKNOWN";
     const mtf = ctx.mtfDetails || {};
     const adx4h = mtf["4h"] && isNum(mtf["4h"].adx) ? mtf["4h"].adx : null;
@@ -2156,7 +2163,7 @@ const StrategyEngine = {
     if (isNum(adx4h) && adx4h > ANALYSIS_CONFIG.regime.trendAdxMinimum) fails.push(`4H ADX (${round(adx4h, 1)}) > ${ANALYSIS_CONFIG.regime.trendAdxMinimum}.`);
     if (!(isNum(prevRsi) && prevRsi <= 30 && isNum(rsi) && rsi > 30)) fails.push("RSI 30 altından yukarı kesmedi.");
     if (!(isNum(prevLo) && isNum(lo) && prevC < prevLo && c >= lo)) fails.push("Fiyat Bollinger alt bandı dışından tekrar içine kapanmadı.");
-    if (cur && !(cur.close > cur.open)) fails.push("Güncel mum pozitif kapanmadı.");
+    if (!(isNum(setupOpen) && isNum(c) && c > setupOpen)) fails.push("1H kurulum mumu pozitif kapanmadı.");
     if (!isNum(rvol) || rvol < vMin) fails.push(`RVOL (${round(rvol, 2)}) < ${vMin}.`);
 
     const exitSetup = isNum(up) && c >= up && isNum(rsi) && rsi >= 68;
@@ -2220,6 +2227,7 @@ const MultiTimeframeEngine = {
         prevRsi: last > 0 ? ind.rsi14[last - 1] : null,
         rvol: ind.rvol20[last],
         prevMacdHist: last > 0 ? ind.macd.hist[last - 1] : null,
+        atr: ind.atr14[last], open: bar.open,
         bbLower: ind.bb.lower[last], prevBbLower: last > 0 ? ind.bb.lower[last - 1] : null,
         bbUpper: ind.bb.upper[last], prevClose: last > 0 ? val.candles[last - 1].close : null,
         macroBull, strongBear, entryConfirmed,
@@ -2481,7 +2489,8 @@ const SignalDecisionEngine = {
     const momentum = MomentumEngine.evaluate(ind, i, structure);
     const volume = VolumeEngine.evaluate(ind, i, liquidity);
     const enforcedLiqInput = (liquidity && !isDemo) ? { ...liquidity, strictLive: true } : liquidity;
-    const liqEval = LiquidityEngine.evaluate(symbol, enforcedLiqInput, null, nowMs);
+    const decisionNowMs = isNum(nowMs) ? nowMs : MarketDataEngine.nowMs();
+    const liqEval = LiquidityEngine.evaluate(symbol, enforcedLiqInput, null, decisionNowMs);
     const regimeObj = VolatilityRegimeEngine.evaluate(ind, i, trend, structure, liqEval);
     const mtf = mtfResult || { available: false, complete: false, score: null, availableCount: 0, totalCount: 4, alignment: "EKSİK", weight: ANALYSIS_CONFIG.scoreWeights.multiTimeframe, missingIndicators: TF_LIST.slice(), details: {}, notes: ["MTF bağlamı eksik."] };
     const btc = btcResult || { available: false, inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext, isSelf: symbol === "BTCUSDT", tf: "4h", score: null, correlation: null, correlationLabel: "UNKNOWN", sampleCount: 0, btcTrend: "UNKNOWN", blockingAltcoinBuy: false, blockReason: null, disclaimer: BTCContextEngine.DISCLAIMER };
@@ -2541,12 +2550,18 @@ const SignalDecisionEngine = {
     const validForDecision = Boolean((!validation || validation.usableForScoring) && candles.length >= (ANALYSIS_CONFIG.minimumCandles[tf] || 250) && missingModules.length === 0);
     const hasOpenPosition = Boolean(openPosition && isNum(openPosition.qty) && openPosition.qty > 0 && isNum(openPosition.entryPrice) && openPosition.entryPrice > 0);
     const btcVerified = Boolean(btc.available && !btc.blockingAltcoinBuy);
+    const macro4hBiasClear = Boolean(
+      mtf.details && mtf.details["1d"] && mtf.details["1d"].available &&
+      mtf.details["4h"] && mtf.details["4h"].available &&
+      !mtf.details["1d"].strongBear && mtf.details["1d"].trendScore > 38 &&
+      !mtf.details["4h"].strongBear && mtf.details["4h"].trendScore > 38
+    );
     const priceForFreshness = isNum(livePrice) ? livePrice : (isDemo ? cur.close : null);
     const freshnessPlan = tradePlan.valid ? {
       ...tradePlan,
       validUntil: cur.closeTime + (ANALYSIS_CONFIG.tradePlan.planExpiryBars || 2) * (TF_MS[tf] || 3600000)
     } : null;
-    const entryFreshness = TradePlanEngine.checkEntryFreshness(freshnessPlan, priceForFreshness, isNum(nowMs) ? nowMs : cur.closeTime);
+    const entryFreshness = TradePlanEngine.checkEntryFreshness(freshnessPlan, priceForFreshness, decisionNowMs);
 
     // 11 ZORUNLU KAPI
     const gates = {
@@ -2564,6 +2579,7 @@ const SignalDecisionEngine = {
       ),
       strategyConditionsMet: Boolean(activeStrategy && activeStrategy.eligible && activeStrategy.signal === "BUY"),
       btcAndMtfClear: Boolean(btcVerified && !mtf.counterTrendRisk && !mtf.criticalConflict && mtf.complete),
+      macro4hBiasClear,
       entryFreshnessOk: Boolean(entryFreshness.ok),
       scoreMeetsBuy: Boolean(validForDecision && isNum(qualityScore) && qualityScore >= ANALYSIS_CONFIG.signalThresholds.buy)
     };
@@ -2577,8 +2593,9 @@ const SignalDecisionEngine = {
       knownRiskLimitsClear: "7. Girilmiş risk limitlerinden biri aşıldı; UNKNOWN hesap verisi doğrulanmış değildir.",
       strategyConditionsMet: "8. Aktif strateji şartları sağlanmadı",
       btcAndMtfClear: `9. BTC veya MTF engelleyici/eksik (${btc.blockReason || (!btc.available ? "BTC doğrulanmadı" : mtf.counterTrendRisk ? "ters trend" : "MTF eksik")})`,
-      entryFreshnessOk: `10. Giriş planı geçerli değil (${entryFreshness.status}: ${entryFreshness.reason})`,
-      scoreMeetsBuy: `11. Kalite puanı >= ${ANALYSIS_CONFIG.signalThresholds.buy} değil (${qualityScore ?? "eksik"})`
+      macro4hBiasClear: "10. 1D makro veya 4H ana trend düşüşte/eksik; 15M sinyali bunu geçersiz kılamaz.",
+      entryFreshnessOk: `11. Giriş planı geçerli değil (${entryFreshness.status}: ${entryFreshness.reason})`,
+      scoreMeetsBuy: `12. Kalite puanı >= ${ANALYSIS_CONFIG.signalThresholds.buy} değil (${qualityScore ?? "eksik"})`
     };
     const failedGates = Object.keys(gates).filter((k) => !gates[k]).map((k) => gateLabels[k]);
     const allGatesPassed = validForDecision && failedGates.length === 0;
@@ -3285,7 +3302,7 @@ const SelfTestEngine = {
     test(102, "250 mum minimum doğrulama", "ANALYSIS_CONFIG=250", () => { if (ANALYSIS_CONFIG.minimumCandles["1d"] !== 250 || ANALYSIS_CONFIG.minimumCandles["4h"] !== 250 || ANALYSIS_CONFIG.minimumCandles["1h"] !== 250 || ANALYSIS_CONFIG.minimumCandles["15m"] !== 250) throw new Error("err"); return "250"; });
     test(103, "MTF 250 mum altı reddedilir", "available=false", () => { const short = MarketDataEngine.makeDemo("BTCUSDT", "1h", 240); const m = MultiTimeframeEngine.evaluate({ "15m": short, "1h": short, "4h": short, "1d": short }, short[239].closeTime, "BTCUSDT"); if (m.available !== false) throw new Error("240 geçti"); return "reddedildi"; });
     test(104, "Ağırlıklar toplamı 100", "100", () => { const s = Object.values(ANALYSIS_CONFIG.scoreWeights).reduce((a, b) => a + b, 0); if (s !== 100) throw new Error(s); return "100"; });
-    test(105, "SignalDecisionEngine 11 zorunlu kapı nesnesi", "11 anahtar", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[259].closeTime + 1000, isDemo: true }); if (Object.keys(r.gates).length !== 11) throw new Error(Object.keys(r.gates).length); return "11"; });
+    test(105, "SignalDecisionEngine 12 zorunlu karar kapısı", "12 anahtar", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, nowMs: b[259].closeTime + 1000, isDemo: true }); if (Object.keys(r.gates).length !== 12) throw new Error(Object.keys(r.gates).length); return "12"; });
     test(106, "BTC korelasyon < 100 ortak mumda UNKNOWN", "UNKNOWN", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "4h", 260), a = MarketDataEngine.makeDemo("ALTUSDT", "4h", 50); const r = BTCContextEngine.evaluate(b, a, "4h", b[259].closeTime, "ALTUSDT", "DEMO"); if (r.correlation !== null || r.correlationLabel !== "UNKNOWN") throw new Error(r.correlationLabel); return "UNKNOWN"; });
 
 
@@ -3481,8 +3498,8 @@ function mergeCurrentLiquidityMetrics() {
   if (!metrics || metrics.available !== true) return metrics;
   const tickerAgeMs = STATE.bookTicker && isNum(STATE.bookTicker.tickerTimestamp)
     ? Math.max(0, MarketDataEngine.nowMs() - STATE.bookTicker.tickerTimestamp) : null;
-  return { ...metrics, strictLive: true, tickerAgeMs,
-    tickerTimestamp: STATE.bookTicker ? STATE.bookTicker.tickerTimestamp : null,
+  return { ...metrics, strictLive: true, bookTimestamp: STATE.obState.timestamp,
+    tickerAgeMs, tickerTimestamp: STATE.bookTicker ? STATE.bookTicker.tickerTimestamp : null,
     source: "SYNCED_ORDERBOOK_WS" };
 }
 
@@ -3534,7 +3551,7 @@ async function fetchStrictLiquiditySnapshot(symbol) {
   const mid = (ticker.bid + ticker.ask) / 2;
   if (!(ticker.bid > 0 && ticker.ask > ticker.bid && mid > 0)) return null;
   return {
-    ...metrics, strictLive: true,
+    ...metrics, strictLive: true, bookTimestamp: snapshot.snapshotTime,
     spreadBps: ((ticker.ask - ticker.bid) / mid) * 10000,
     spreadPct: ((ticker.ask - ticker.bid) / mid) * 100,
     bestBid: ticker.bid, bestAsk: ticker.ask,
