@@ -4216,7 +4216,7 @@ const STATE = {
   openCandle: null, livePrice: null, analysis: null,
   watchlist: JSON.parse(localStorage.getItem("kp_watch_v4") || '["BTCUSDT","ETHUSDT","SOLUSDT"]'),
   watchlistResults: [], alerts: JSON.parse(localStorage.getItem("kp_alerts_v4") || "[]"),
-  scanResults: [], btResult: null, selfTestReport: null,
+  scanResults: [], btResult: null, selfTestReport: null, positionNotice: "",
   ws: null, wsStatus: "KAPALI", wsAttempts: 0, wsEndpoint: null, wsTimer: null, restPollTimer: null,
   obSnapshotInFlight: false, obSnapshotRequestId: 0, obSnapshotAttempts: 0, obSnapshotTimer: null,
   liquidityFreshnessTimer: null, analysisRefreshTimer: null,
@@ -4578,7 +4578,7 @@ function renderPositions() {
           <div class="field"><label>Not</label><input id="mpNote" type="text"/></div>
         </div>
         <button type="button" class="btn btn-primary" id="mpAddBtn" style="margin-top:10px">Pozisyonu kaydet</button>
-        <div id="mpMessage" class="muted" style="margin-top:8px"></div>
+        <div id="mpMessage" class="muted" style="margin-top:8px" aria-live="polite">${esc(STATE.positionNotice || "")}</div>
       </div>
     </div>
     <div class="panel">
@@ -4622,7 +4622,7 @@ function refreshManualPositionState() {
 function wirePositionUi() {
   if ($("mpAddBtn")) $("mpAddBtn").onclick = () => {
     const symbol = MarketDataEngine.normalizeSymbol($("mpSymbol").value);
-    if (ManualPositionManager.getOpen(symbol)) { $("mpMessage").textContent = "Bu sembolde açık kayıt var; mevcut pozisyonu düzenleyin."; return; }
+    if (ManualPositionManager.getOpen(symbol)) { STATE.positionNotice = "Bu sembolde açık kayıt var; mevcut pozisyonu düzenleyin."; $("mpMessage").textContent = STATE.positionNotice; return; }
     const optionalInput = (id) => {
       const raw = $(id).value.trim();
       return raw === "" ? null : Number(raw);
@@ -4632,7 +4632,8 @@ function wirePositionUi() {
       stopLoss: optionalInput("mpSL"), tp1: optionalInput("mpTP1"),
       tp2: optionalInput("mpTP2"), note: $("mpNote").value
     });
-    $("mpMessage").textContent = result.ok ? "Pozisyon yerel olarak kaydedildi." : result.error;
+    STATE.positionNotice = result.ok ? "Pozisyon yerel olarak kaydedildi." : result.error;
+    $("mpMessage").textContent = STATE.positionNotice;
     if (result.ok) refreshManualPositionState();
   };
   document.querySelectorAll("[data-position-card]").forEach((card) => {
@@ -4650,19 +4651,19 @@ function wirePositionUi() {
         tp1: optionalVal("[data-edit-tp1]"),
         tp2: optionalVal("[data-edit-tp2]")
       });
-      if (!result.ok) alert(result.error); else refreshManualPositionState();
+      if (!result.ok) alert(result.error); else { STATE.positionNotice = "Pozisyon değişiklikleri yerel olarak kaydedildi."; refreshManualPositionState(); }
     };
     card.querySelector("[data-reduce-position]").onclick = () => {
       const result = ManualPositionManager.partialReduce(symbol, val("[data-reduce-qty]"), val("[data-exit-price]"));
-      if (!result.ok) alert(result.error); else refreshManualPositionState();
+      if (!result.ok) alert(result.error); else { STATE.positionNotice = "Kısmi satış yerel geçmişe kaydedildi."; refreshManualPositionState(); }
     };
     card.querySelector("[data-close-position]").onclick = () => {
       const result = ManualPositionManager.close(symbol, val("[data-exit-price]"));
-      if (!result.ok) alert(result.error); else refreshManualPositionState();
+      if (!result.ok) alert(result.error); else { STATE.positionNotice = "Pozisyon kapatıldı ve geçmişe kaydedildi."; refreshManualPositionState(); }
     };
     card.querySelector("[data-remove-position]").onclick = () => {
       const result = ManualPositionManager.remove(symbol);
-      if (!result.ok) alert(result.error); else refreshManualPositionState();
+      if (!result.ok) alert(result.error); else { STATE.positionNotice = "Manuel kayıt yerel depolamadan kaldırıldı."; refreshManualPositionState(); }
     };
   });
 }
