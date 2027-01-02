@@ -1,0 +1,8 @@
+{
+  "appId": "com.kriptopro.spotterminal",
+  "appName": "Kripto Pro",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

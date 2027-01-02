@@ -1,0 +1,23 @@
+{
+  "name": "kripto-pro-spot-terminal",
+  "version": "10.4.0",
+  "private": true,
+  "description": "Kripto Pro read-only Binance Spot analysis terminal",
+  "scripts": {
+    "build:web": "node scripts/build-web.cjs",
+    "android:add": "cap add android",
+    "android:sync": "npm run build:web && cap sync android",
+    "android:debug": "npm run android:sync && cd android && ./gradlew --no-daemon assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/browser": "^9.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
