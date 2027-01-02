@@ -442,7 +442,7 @@
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (220 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (225 Test)
    ============================================================================ */
 
 const ENGINE_VERSION = "analysis-v10.4-public-spot";
@@ -3594,7 +3594,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 220 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
+   16. SelfTestEngine — 225 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -3950,6 +3950,43 @@ const SelfTestEngine = {
       const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,nowMs:b[619].closeTime+1000,isDemo:true});
       if(r.reliable || !r.historicalWarnings.some((w)=>w.includes("BTC 4H"))) throw new Error("BTC 4H eksikliği gizlendi");
       return "BTC 4H eksikliği engellendi";
+    });
+
+    test(221, "V10.4: Aynı sembol manuel pozisyonu üzerine yazılmaz", "mevcut miktar korunur", () => {
+      const store={}; const st={getItem:(k)=>store[k]||null,setItem:(k,v)=>{store[k]=v;}};
+      const first=ManualPositionManager.add({symbol:"BTCUSDT",entryPrice:60000,qty:2},st);
+      const second=ManualPositionManager.add({symbol:"BTCUSDT",entryPrice:61000,qty:9},st);
+      if(!first.ok || second.ok || ManualPositionManager.getOpen("BTCUSDT",st).qty!==2) throw new Error("mevcut pozisyon ezildi");
+      return "miktar=2 korundu";
+    });
+    test(222, "V10.4: Manuel Spot LONG stop/TP fiyat sırası doğrulanır", "geçersiz planlar reddedilir", () => {
+      const store={}; const st={getItem:(k)=>store[k]||null,setItem:(k,v)=>{store[k]=v;}};
+      if(ManualPositionManager.add({symbol:"ETHUSDT",entryPrice:100,qty:1,stopLoss:101},st).ok) throw new Error("SL >= giriş kabul edildi");
+      if(ManualPositionManager.add({symbol:"SOLUSDT",entryPrice:100,qty:1,tp1:110,tp2:105},st).ok) throw new Error("TP2 < TP1 kabul edildi");
+      ManualPositionManager.add({symbol:"XRPUSDT",entryPrice:100,qty:1,stopLoss:90,tp1:110,tp2:120},st);
+      const edit=ManualPositionManager.edit("XRPUSDT",{entryPrice:80},st);
+      if(edit.ok || ManualPositionManager.getOpen("XRPUSDT",st).entryPrice!==100) throw new Error("uyumsuz edit kaydedildi");
+      return "SL/TP sırası korundu";
+    });
+    test(223, "V10.4: Çıkış fiyatı olmadan manuel satış kaydı oluşmaz", "kayıt değişmez", () => {
+      const store={}; const st={getItem:(k)=>store[k]||null,setItem:(k,v)=>{store[k]=v;}};
+      ManualPositionManager.add({symbol:"BNBUSDT",entryPrice:500,qty:2},st);
+      const r=ManualPositionManager.partialReduce("BNBUSDT",1,null,st);
+      if(r.ok || ManualPositionManager.getOpen("BNBUSDT",st).qty!==2 || ManualPositionManager.getHistory(st).length!==0) throw new Error("çıkış fiyatı varsayıldı");
+      return "pozisyon ve geçmiş değişmedi";
+    });
+    test(224, "V10.4: Yerel depolama hatası başarı gibi gösterilmez", "ok=false", () => {
+      const st={getItem:()=>null,setItem:()=>{throw new Error("quota");}};
+      const r=ManualPositionManager.add({symbol:"ADAUSDT",entryPrice:1,qty:10},st);
+      if(r.ok || !String(r.error||"").includes("kaydedilemedi")) throw new Error("storage hatası gizlendi");
+      return "ok=false";
+    });
+    test(225, "V10.4: Bozuk manuel pozisyon girdileri yüklenmez", "geçerli kayıt korunur", () => {
+      const data={open:{BTCUSDT:{symbol:"BTCUSDT",entryPrice:60000,qty:1},ETHUSDT:{symbol:"ETHUSDT",entryPrice:-1,qty:3},SOLUSDT:{symbol:"SOLUSDT",entryPrice:100,qty:0}},history:[]};
+      const st={getItem:()=>JSON.stringify(data),setItem:()=>{}};
+      const all=ManualPositionManager.getOpen(null,st);
+      if(Object.keys(all).join(",")!=="BTCUSDT") throw new Error(JSON.stringify(all));
+      return "geçersiz kayıtlar ayıklandı";
     });
 
     const passed = out.filter((t) => t.status === "PASS").length;
