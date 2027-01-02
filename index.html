@@ -2071,14 +2071,15 @@ const ManualPositionManager = {
       return { ok: false, error: "Gerçekleşen satış fiyatı girilmelidir; giriş fiyatı varsayılmaz." };
     }
     const realizedPnl = (exitPrice - cur.entryPrice) * reduceQty;
+    const rem = cur.qty - reduceQty;
+    const roundedRem = round(rem, 12);
+    const isFullClose = roundedRem <= 0;
     db.history.push({
-      symbol: sym, action: "PARTIAL_REDUCE", qty: reduceQty,
+      symbol: sym, action: isFullClose ? "CLOSE" : "PARTIAL_REDUCE", qty: reduceQty,
       entryPrice: cur.entryPrice, exitPrice,
       realizedPnl: round(realizedPnl, 4), closedAt: Date.now()
     });
     db.history = db.history.slice(-this.MAX_HISTORY);
-    const rem = cur.qty - reduceQty;
-    const roundedRem = round(rem, 12);
     if (roundedRem <= 0) delete db.open[sym];
     else db.open[sym] = { ...cur, qty: roundedRem, updatedAt: Date.now() };
     if (!this._saveAll(db, storage)) return { ok: false, error: "Pozisyon azaltımı yerel depolamaya kaydedilemedi." };
@@ -4172,6 +4173,19 @@ const SelfTestEngine = {
       return sequence.slice(0,3).map((url)=>url.replace("wss://","")).join(" → ");
     });
 
+    test(238, "V10.4: Manuel pozisyon geçmişi kısmi azaltma ile tam kapatmayı ayırır", "PARTIAL_REDUCE → CLOSE", () => {
+      const store={}; const st={getItem:(k)=>store[k]||null,setItem:(k,v)=>{store[k]=v;}};
+      const add=ManualPositionManager.add({symbol:"ETHUSDT",entryPrice:3000,qty:0.5},st);
+      const partial=ManualPositionManager.partialReduce("ETHUSDT",0.1,3100,st);
+      const close=ManualPositionManager.close("ETHUSDT",3200,st);
+      const history=ManualPositionManager.getHistory(st);
+      const open=ManualPositionManager.getOpen("ETHUSDT",st);
+      if(!add.ok || !partial.ok || !close.ok || history.length!==2 ||
+         history[0].action!=="PARTIAL_REDUCE" || history[1].action!=="CLOSE" || open) {
+        throw new Error(JSON.stringify({add,partial,close,history,open}));
+      }
+      return history.map((item)=>item.action).join(" → ");
+    });
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
   }
