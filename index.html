@@ -1261,6 +1261,94 @@ const IndicatorEngine = {
    4. MarketStructureEngine — Onaylı Swing, BOS, CHoCH, Range, Breakout/Retest
    ============================================================================ */
 const MarketStructureEngine = {
+
+  prepareHistorical(candles, atr14, left = 3, right = 3) {
+    const highs = [], lows = [];
+    for (let i = left; i <= candles.length - 1 - right; i++) {
+      let isH = true, isL = true;
+      const ch = candles[i].high, cl = candles[i].low;
+      for (let j = i - left; j <= i + right; j++) {
+        if (j === i) continue;
+        if (candles[j].high >= ch) isH = false;
+        if (candles[j].low <= cl) isL = false;
+        if (!isH && !isL) break;
+      }
+      const confirmedAtIdx = i + right;
+      const tol = Math.max(0.10 * (atr14 && isNum(atr14[i]) ? atr14[i] : 0), 0.0005 * candles[i].close);
+      if (isH) {
+        let label = "H";
+        if (highs.length) {
+          const prev = highs[highs.length - 1], diff = ch - prev.price, pt = Math.max(tol, prev.tol);
+          label = diff > pt ? "HH" : diff < -pt ? "LH" : "EQH";
+        }
+        highs.push({ idx:i, price:ch, tol, label, time:candles[i].closeTime, confirmedAtIdx, confirmedAtTime:candles[confirmedAtIdx].closeTime });
+      }
+      if (isL) {
+        let label = "L";
+        if (lows.length) {
+          const prev = lows[lows.length - 1], diff = cl - prev.price, pt = Math.max(tol, prev.tol);
+          label = diff > pt ? "HL" : diff < -pt ? "LL" : "EQL";
+        }
+        lows.push({ idx:i, price:cl, tol, label, time:candles[i].closeTime, confirmedAtIdx, confirmedAtTime:candles[confirmedAtIdx].closeTime });
+      }
+    }
+    return { candles, highs, lows, left, right };
+  },
+
+  _pivotCount(pivots, endIdx) {
+    let lo = 0, hi = pivots.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pivots[mid].confirmedAtIdx <= endIdx) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  },
+
+  analyzePrepared(prepared, upToIdx = null) {
+    if (!prepared || !Array.isArray(prepared.candles)) return null;
+    const candles = prepared.candles;
+    const end = isNum(upToIdx) ? Math.min(upToIdx, candles.length - 1) : candles.length - 1;
+    if (end < 0) return null;
+    const highs = prepared.highs.slice(0, this._pivotCount(prepared.highs, end));
+    const lows = prepared.lows.slice(0, this._pivotCount(prepared.lows, end));
+    const hLast = highs.length ? highs[highs.length - 1] : null;
+    const lLast = lows.length ? lows[lows.length - 1] : null;
+    let state = "BELIRSIZ";
+    if (hLast && lLast && hLast.label !== "H" && lLast.label !== "L") {
+      if (hLast.label === "HH" && lLast.label === "HL") state = "YUKARI_YAPI";
+      else if (hLast.label === "LH" && lLast.label === "LL") state = "ASAGI_YAPI";
+      else if (hLast.label === "EQH" && lLast.label === "EQL") state = "YATAY_YAPI";
+      else state = "KARISIK_YAPI";
+    }
+    const cur = candles[end], curClose = cur.close;
+    let bos = null, choch = null, breakout = null, fakeout = false;
+    if (hLast && curClose > hLast.price) {
+      if (state === "YUKARI_YAPI") bos = "BULL_BOS";
+      else if (state === "ASAGI_YAPI") choch = "BULL_CHOCH";
+      breakout = "UP_BREAKOUT";
+    } else if (lLast && curClose < lLast.price) {
+      if (state === "ASAGI_YAPI") bos = "BEAR_BOS";
+      else if (state === "YUKARI_YAPI") choch = "BEAR_CHOCH";
+      breakout = "DOWN_BREAKOUT";
+    } else if (hLast && cur.high > hLast.price && curClose <= hLast.price) {
+      fakeout = true;
+    } else if (lLast && cur.low < lLast.price && curClose >= lLast.price) {
+      fakeout = true;
+    }
+    const supObjs = lows.filter((p) => p.price <= curClose).sort((a,b) => b.price-a.price).slice(0,3);
+    const resObjs = highs.filter((p) => p.price >= curClose).sort((a,b) => a.price-b.price).slice(0,3);
+    const rangePct = hLast && lLast && lLast.price > 0 ? ((hLast.price-lLast.price)/lLast.price)*100 : null;
+    return {
+      left:prepared.left, right:prepared.right, state, highs, lows, lastHigh:hLast, lastLow:lLast,
+      bos, choch, breakout, fakeout, rangePct:round(rangePct,2),
+      nearestSupport:supObjs.length ? supObjs[0].price : null,
+      nearestResistance:resObjs.length ? resObjs[0].price : null,
+      supports:supObjs.map((p)=>({price:p.price,time:p.time,confirmedAtTime:p.confirmedAtTime})),
+      resistances:resObjs.map((p)=>({price:p.price,time:p.time,confirmedAtTime:p.confirmedAtTime}))
+    };
+  },
+
   analyze(candles, atr14, left = 3, right = 3, upToIdx = null) {
     const end = isNum(upToIdx) ? Math.min(upToIdx, candles.length - 1) : candles.length - 1;
     const highs = [], lows = [];
