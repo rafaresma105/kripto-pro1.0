@@ -813,7 +813,7 @@ const MarketDataEngine = {
       const d = await this.fetchJson(`/ticker/bookTicker?symbol=${encodeURIComponent(sym)}`, 5000);
       const bid = Number(d.bidPrice), ask = Number(d.askPrice);
       const spreadPct = bid > 0 && ask >= bid ? ((ask - bid) / bid) * 100 : null;
-      return { symbol: sym, bid, ask, spreadPct: round(spreadPct, 4), bidQty: Number(d.bidQty) || null, askQty: Number(d.askQty) || null };
+      return { symbol: sym, bid, ask, spreadPct: round(spreadPct, 4), bidQty: Number(d.bidQty) || null, askQty: Number(d.askQty) || null, receivedAt: this.nowMs() };
     } catch (_) { return null; }
   },
 
@@ -4198,18 +4198,23 @@ async function fetchStrictLiquiditySnapshot(symbol) {
     MarketDataEngine.getOrderBookSnapshot(symbol, 100),
     MarketDataEngine.getBookTicker(symbol)
   ]);
-  const receivedAt = MarketDataEngine.nowMs();
   if (!snapshot || !ticker || snapshot.symbol !== symbol || ticker.symbol !== symbol) return null;
-  const metrics = OrderBookSyncManager.computeSnapshotMetrics(snapshot, 1000, receivedAt, receivedAt);
+  const nowMs = MarketDataEngine.nowMs();
+  const bookReceivedAt = isNum(snapshot.snapshotTime) ? snapshot.snapshotTime : nowMs;
+  const tickerReceivedAt = isNum(ticker.receivedAt) ? ticker.receivedAt : null;
+  const bookAgeMs = Math.max(0, nowMs - bookReceivedAt);
+  const tickerAgeMs = isNum(tickerReceivedAt) ? Math.max(0, nowMs - tickerReceivedAt) : Infinity;
+  if (bookAgeMs > 2000 || tickerAgeMs > 2000) return null;
+  const metrics = OrderBookSyncManager.computeSnapshotMetrics(snapshot, 1000, bookReceivedAt, nowMs);
   if (!metrics.available) return null;
   const mid = (ticker.bid + ticker.ask) / 2;
   if (!(ticker.bid > 0 && ticker.ask > ticker.bid && mid > 0)) return null;
   return {
-    ...metrics, strictLive: true, bookTimestamp: snapshot.snapshotTime,
+    ...metrics, strictLive: true, bookTimestamp: bookReceivedAt,
     spreadBps: ((ticker.ask - ticker.bid) / mid) * 10000,
     spreadPct: ((ticker.ask - ticker.bid) / mid) * 100,
     bestBid: ticker.bid, bestAsk: ticker.ask,
-    tickerAgeMs: 0, tickerTimestamp: receivedAt,
+    tickerAgeMs, tickerTimestamp: tickerReceivedAt,
     source: "REST_ORDERBOOK_SNAPSHOT",
     snapshotUpdateId: snapshot.lastUpdateId
   };
