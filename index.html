@@ -3856,7 +3856,7 @@ const SelfTestEngine = {
     });
     test(219, "V10.4: Backtest OOS istatistiklerini ayrı raporlar", "TEST split metrikleri mevcut", () => {
       const b=MarketDataEngine.makeDemo("BTCUSDT","1h",620);
-      const r=BacktestEngine.run({symbol:"BTCUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
+      const r=BacktestEngine.run({symbol:"BTCUSDT",tf:"1h",rawCandles:b,nowMs:b[619].closeTime+1000,isDemo:true});
       if(!r.ok || !r.splits.test || !("profitFactor" in r.splits.test) ||
          !("expectancy" in r.splits.test) || !isNum(r.splits.test.maxDrawdownPct) ||
          r.oosTradeCount!==r.splits.test.trades || r.oosExpectancy!==r.splits.test.expectancy ||
@@ -3865,7 +3865,7 @@ const SelfTestEngine = {
     });
     test(220, "V10.4: Altcoin Backtest BTC 4H yoksa güvenilir sayılmaz", "reliable=false", () => {
       const b=MarketDataEngine.makeDemo("ETHUSDT","1h",620);
-      const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
+      const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,nowMs:b[619].closeTime+1000,isDemo:true});
       if(r.reliable || !r.historicalWarnings.some((w)=>w.includes("BTC 4H"))) throw new Error("BTC 4H eksikliği gizlendi");
       return "BTC 4H eksikliği engellendi";
     });
