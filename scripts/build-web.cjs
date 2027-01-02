@@ -44,7 +44,7 @@ try {
   const builtHtmlPath = path.join(dist, "index.html");
   const builtHtml = fs.readFileSync(builtHtmlPath, "utf8");
   const buildMarker = '<script>window.__KRIPTO_BUILD_SHA__ = "' + buildSha + '";</script>';
-  fs.writeFileSync(builtHtmlPath, builtHtml.replace("</head>", buildMarker + "\\n</head>"), "utf8");
+  fs.writeFileSync(builtHtmlPath, builtHtml.replace("</head>", buildMarker + "\n</head>"), "utf8");
 
   console.log("[build:web] " + requiredFiles.length + " dosya dist/ içine kopyalandı.");
   console.log("[build:web] PWA manifest ve ikonlar doğrulandı.");
