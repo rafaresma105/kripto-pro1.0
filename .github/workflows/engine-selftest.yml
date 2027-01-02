@@ -28,3 +28,10 @@ jobs:
         run: node tests/engine-selftest.cjs
       - name: Verify Binance public Spot REST and depth WebSocket
         run: node tests/binance-public-smoke.cjs
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Verify browser UI and manual position workflows
+        run: node tests/browser-ui-smoke.cjs
