@@ -442,7 +442,7 @@
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (229 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (232 Test)
    ============================================================================ */
 
 const ENGINE_VERSION = "analysis-v10.4-public-spot";
@@ -2696,14 +2696,16 @@ const BTCContextEngine = {
     const ema200=ind.ema200[bi], adx=ind.adx14.adx[bi];
     const strongDowntrend=isNum(ema200) && bar.close<ema200 && isNum(adx) && adx>ANALYSIS_CONFIG.regime.strongTrendAdx && (ind.ema20[bi]<ind.ema50[bi] || bs.state==="ASAGI_YAPI");
     const extremeVol=bReg.volatilityState==="EXTREME";
-    const blockingAltcoinBuy=!isSelf && (strongDowntrend || extremeVol);
+    const btcVolatilityReady=Boolean(bReg.available && bReg.volatilityState!=="UNKNOWN");
+    const blockingAltcoinBuy=!isSelf && (!btcVolatilityReady || strongDowntrend || extremeVol);
     const blockReason=!isSelf
-      ? (strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
+      ? (!btcVolatilityReady ? "BTC 4H volatilite rejimi için 500 örnekli geçmiş henüz hazır değil." : strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
       : null;
     const sc=isNum(bTr.score) && isNum(bMo.score) ? clamp(round(bTr.score*0.65+bMo.score*0.35,1),0,100) : null;
     return {
-      available:isNum(sc),inDirectionalScore:true,weight,isSelf,tf,score:sc,
+      available:isNum(sc) && (isSelf || btcVolatilityReady),inDirectionalScore:true,weight,isSelf,tf,score:sc,
       ema20:ind.ema20[bi],ema50:ind.ema50[bi],ema200,adx,atrPercentile:bReg.percentile,
+      volatilityRegimeAvailable:bReg.available,volatilityRegimeSamples:bReg.sampleCount,
       structure:bs.state,strongDowntrend,extremeVolatility:extremeVol,blockingAltcoinBuy,blockReason,
       correlation:corr,correlationLabel:isSelf ? "Özdeş (kendisiyle)" : this.classifyCorrelation(corr),
       sampleCount,
@@ -2774,16 +2776,18 @@ const BTCContextEngine = {
     const ema200 = bInd.ema200[bi], adx = bInd.adx14.adx[bi];
     const strongDowntrend = isNum(ema200) && bar.close < ema200 && isNum(adx) && adx > ANALYSIS_CONFIG.regime.strongTrendAdx && (bInd.ema20[bi] < bInd.ema50[bi] || bs.state === "ASAGI_YAPI");
     const extremeVol = bReg.volatilityState === "EXTREME";
-    const blockingAltcoinBuy = !isSelf && (strongDowntrend || extremeVol);
+    const btcVolatilityReady = Boolean(bReg.available && bReg.volatilityState !== "UNKNOWN");
+    const blockingAltcoinBuy = !isSelf && (!btcVolatilityReady || strongDowntrend || extremeVol);
     const blockReason = !isSelf
-      ? (strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
+      ? (!btcVolatilityReady ? "BTC 4H volatilite rejimi için 500 örnekli geçmiş henüz hazır değil." : strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
       : null;
 
     const sc = (isNum(bTr.score) && isNum(bMo.score)) ? clamp(round(bTr.score * 0.65 + bMo.score * 0.35, 1), 0, 100) : null;
     return {
-      available: isNum(sc), inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext,
+      available: isNum(sc) && (isSelf || btcVolatilityReady), inDirectionalScore: true, weight: ANALYSIS_CONFIG.scoreWeights.btcContext,
       isSelf, tf, score: sc,
       ema20: bInd.ema20[bi], ema50: bInd.ema50[bi], ema200, adx, atrPercentile: bReg.percentile,
+      volatilityRegimeAvailable: bReg.available, volatilityRegimeSamples: bReg.sampleCount,
       structure: bs.state, strongDowntrend, extremeVolatility: extremeVol,
       blockingAltcoinBuy, blockReason,
       correlation: corr, correlationLabel: isSelf ? "Özdeş (kendisiyle)" : this.classifyCorrelation(corr),
@@ -3335,9 +3339,13 @@ const BacktestEngine = {
       const btcSeries = preparedBtc.btcCandles;
       const btcStartIdx = BTCContextEngine._lastIndexAtOrBefore(btcSeries, evalStartTs);
       const btcEndIdx = BTCContextEngine._lastIndexAtOrBefore(btcSeries, evalEndTs);
-      if (btcStartIdx + 1 < 205) {
+      const requiredBtcWarmup = Math.max(
+        ANALYSIS_CONFIG.backtest.minWarmupBars || 520,
+        VolatilityRegimeEngine.WINDOW + (ANALYSIS_CONFIG.indicators.atrPeriod || 14)
+      );
+      if (btcStartIdx + 1 < requiredBtcWarmup) {
         historicalCoverageOk = false;
-        historicalWarnings.push("BTC 4H ısınma geçmişi yetersiz (evalStart öncesi en az 205 mum gerekli).");
+        historicalWarnings.push("BTC 4H volatilite rejimi ısınma geçmişi yetersiz (" + Math.max(0, btcStartIdx + 1) + "/" + requiredBtcWarmup + " mum evalStart öncesi gerekli).");
       }
       if (btcEndIdx < 0 || btcSeries[btcEndIdx].closeTime < evalEndTs - TF_MS["4h"]) {
         historicalCoverageOk = false;
@@ -3629,7 +3637,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 229 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
+   16. SelfTestEngine — 232 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -4050,6 +4058,27 @@ const SelfTestEngine = {
       const m=OrderBookSyncManager.computeSnapshotMetrics(snap,1000,1000,1001);
       if(!m.available || !m.strictLive || m.source!=="REST_ORDERBOOK_SNAPSHOT" || m.snapshotUpdateId!==80) throw new Error(JSON.stringify(m));
       return "REST source";
+    });
+
+    test(230, "V10.4: BTC 4H volatilite rejimi hazır değilse altcoin bağlamı kapanır", "available=false / BUY block", () => {
+      const btc=MarketDataEngine.makeDemo("BTCUSDT","4h",300), asset=MarketDataEngine.makeDemo("ETHUSDT","4h",300), cutoff=btc[299].closeTime;
+      const r=BTCContextEngine.evaluate(btc,asset,"4h",cutoff,"ETHUSDT","DEMO");
+      if(r.available || !r.blockingAltcoinBuy || !String(r.blockReason||"").includes("volatilite")) throw new Error(JSON.stringify(r));
+      if(!isNum(r.correlation)) throw new Error("korelasyon ayrı raporlanmadı");
+      return "altcoin kapısı kapalı";
+    });
+    test(231, "V10.4: Hazır BTC 4H motoru yetersiz volatilite örnekleminde bloklar", "available=false / BUY block", () => {
+      const btc=MarketDataEngine.makeDemo("BTCUSDT","4h",300), asset=MarketDataEngine.makeDemo("ETHUSDT","4h",300);
+      const p=BTCContextEngine.prepareHistorical(btc,asset,"4h","ETHUSDT","DEMO");
+      const r=BTCContextEngine.evaluatePrepared(p,btc[299].closeTime);
+      if(r.available || !r.blockingAltcoinBuy || !String(r.blockReason||"").includes("volatilite")) throw new Error(JSON.stringify(r));
+      return "hazır motor fail-closed";
+    });
+    test(232, "V10.4: Backtest BTC 4H rejim ısınması yetersizse güvenilmez", "reliable=false", () => {
+      const b=MarketDataEngine.makeDemo("ETHUSDT","1h",620), btc=MarketDataEngine.makeDemo("BTCUSDT","4h",300);
+      const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,btcCandles:btc,isDemo:true,nowMs:b[619].closeTime+1000});
+      if(r.reliable || !r.historicalWarnings.some((w)=>w.includes("BTC 4H volatilite rejimi"))) throw new Error(JSON.stringify({reliable:r.reliable,warnings:r.historicalWarnings}));
+      return "yetersiz BTC rejim kapsamı reddedildi";
     });
 
     const passed = out.filter((t) => t.status === "PASS").length;
