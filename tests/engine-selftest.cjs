@@ -22,7 +22,7 @@ for (const item of report.tests.filter((t) => t.status !== "PASS")) {
   console.error("FAIL #" + item.id + " " + item.name + ": " + (item.error || item.actual));
 }
 assert.equal(report.failed, 0, "Motor SelfTestEngine testlerinde hata var");
-assert.ok(report.total >= 237, "Test sayısı beklenenden düşük: " + report.total);
+assert.ok(report.total >= 238, "Test sayısı beklenenden düşük: " + report.total);
 assert.deepEqual(api.BINANCE_WS_BASES, [
   "wss://stream.binance.com:443",
   "wss://stream.binance.com:9443",
