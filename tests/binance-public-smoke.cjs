@@ -56,7 +56,7 @@ async function main() {
   console.log("Binance public REST: OK; hosts=" + Array.from(usedHosts).join(",") + "; 1H closed=" + validation.closedCount + "; tickSize=" + priceFilter.tickSize + "; spreadBps=" + spreadBps.toFixed(3));
   const realOos = await runRealHistoricalBacktest();
   const wsResult = await syncLiveDepth();
-  console.log("Real market rolling OOS: windows=" + realOos.windows.length + "; reliable=" + realOos.reliableWindows + "; trades=" + realOos.tradeCounts.join(",") + "; top blockers=" + realOos.topBlockers.join(" | "));
+  console.log("Real market rolling OOS: windows=" + realOos.tradeCounts.length + "; reliable=" + realOos.reliableWindows + "; sensitivity=" + JSON.stringify(realOos.strategyResults.map((item) => ({name:item.name,trades:item.trades,netPnl:item.netPnl,pf:item.profitFactor,expectancy:item.expectancy,maxDD:item.maxDrawdownPct,blockers:item.blockers,topStrategy:item.strategyBlockers,topPlan:item.planBlockers}))));
   console.log("Binance public WebSocket depth: SYNCED; endpoint=" + wsResult.endpoint + "; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
 }
 
@@ -91,16 +91,47 @@ async function runRealHistoricalBacktest() {
     symbol, tf: mainTf, rawCandles: mainCandles, mtfByTf, btcCandles,
     initialCapital: 10000, isDemo: false
   };
-  const windows = api.BacktestEngine.runWalkForward(opts);
-  assert.ok(Array.isArray(windows) && windows.length > 0, "Gerçek Binance verisiyle rolling OOS pencere üretilemedi.");
-  const unreliable = windows.filter((window) => !window.reliable);
-  assert.equal(unreliable.length, 0, "Gerçek backtest pencerelerinde MTF/BTC geçmiş kapsamı eksik: " + JSON.stringify(unreliable.map((window) => window.warnings)));
-  const topBlockers = windows.map((window) => window.diagnostics && window.diagnostics.topGate).filter(Boolean);
+  const planConfig = api.ANALYSIS_CONFIG.tradePlan;
+  const baselineTargets = { tp1: planConfig.takeProfit1R, tp2: planConfig.takeProfit2R };
+  const scenarios = [
+    { name: "CURRENT", tp1: baselineTargets.tp1, tp2: baselineTargets.tp2 },
+    { name: "TP_2R_3R", tp1: 2.0, tp2: 3.0 },
+    { name: "TP_2.25R_3.5R", tp1: 2.25, tp2: 3.5 },
+    { name: "TP_2.5R_4R", tp1: 2.5, tp2: 4.0 }
+  ];
+  const scenarioResults = [];
+  try {
+    for (const scenario of scenarios) {
+      planConfig.takeProfit1R = scenario.tp1;
+      planConfig.takeProfit2R = scenario.tp2;
+      const windows = api.BacktestEngine.runWalkForward(opts);
+      assert.ok(Array.isArray(windows) && windows.length > 0, scenario.name + ": gerçek Binance verisiyle rolling OOS pencere üretilemedi.");
+      const unreliable = windows.filter((window) => !window.reliable);
+      assert.equal(unreliable.length, 0, scenario.name + ": gerçek backtest MTF/BTC geçmiş kapsamı eksik: " + JSON.stringify(unreliable.map((window) => window.warnings)));
+      scenarioResults.push({
+        name: scenario.name, tp1: scenario.tp1, tp2: scenario.tp2,
+        trades: windows.map((window) => window.oosTradeCount),
+        netPnl: windows.map((window) => window.outOfSample.netPnl),
+        profitFactor: windows.map((window) => window.outOfSample.profitFactor),
+        expectancy: windows.map((window) => window.outOfSample.expectancy),
+        maxDrawdownPct: windows.map((window) => window.outOfSample.maxDrawdownPct),
+        reliableWindows: windows.filter((window) => window.reliable).length,
+        blockers: windows.map((window) => window.diagnostics && window.diagnostics.topGate),
+        strategyBlockers: windows.map((window) => window.diagnostics && window.diagnostics.topStrategyFailure),
+        planBlockers: windows.map((window) => window.diagnostics && window.diagnostics.topTradePlanFailure)
+      });
+    }
+  } finally {
+    planConfig.takeProfit1R = baselineTargets.tp1;
+    planConfig.takeProfit2R = baselineTargets.tp2;
+  }
+  const baseline = scenarioResults[0];
   return {
-    windows,
-    reliableWindows: windows.filter((window) => window.reliable).length,
-    tradeCounts: windows.map((window) => window.oosTradeCount),
-    topBlockers,
+    windows: baseline.trades,
+    reliableWindows: baseline.reliableWindows,
+    tradeCounts: baseline.trades,
+    topBlockers: baseline.blockers,
+    strategyResults: scenarioResults,
     fetchStats
   };
 }
