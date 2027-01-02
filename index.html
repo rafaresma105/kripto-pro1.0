@@ -3099,33 +3099,53 @@ const BacktestEngine = {
   runWalkForward(opts) {
     const raw = Array.isArray(opts.rawCandles) ? opts.rawCandles : [];
     const tf = opts.tf || "1h";
+    const symbol = opts.symbol || "BTCUSDT";
+    const source = opts.isDemo ? "DEMO" : "LIVE";
     const warmup = Math.max(ANALYSIS_CONFIG.minimumCandles[tf] || 250, ANALYSIS_CONFIG.backtest.minWarmupBars || 270);
     const usable = raw.length - warmup;
-    if (usable < 300) return [];
-    const windowBars = Math.min(usable, Math.max(ANALYSIS_CONFIG.backtest.walkForwardMinBars || 420, Math.floor(usable * 0.55))) + warmup;
-    const stepBars = Math.max(80, Math.floor((windowBars - warmup) * (ANALYSIS_CONFIG.backtest.walkForwardStepFraction || 0.20)));
+    const minEvalBars = ANALYSIS_CONFIG.backtest.walkForwardMinBars || 420;
+    if (usable < minEvalBars + Math.max(80, Math.floor(minEvalBars * (ANALYSIS_CONFIG.backtest.walkForwardStepFraction || 0.20)))) return [];
+    const evalWindowBars = Math.min(usable, Math.max(minEvalBars, Math.floor(usable * 0.55)));
+    const windowBars = warmup + evalWindowBars;
+    const stepBars = Math.max(80, Math.floor(evalWindowBars * (ANALYSIS_CONFIG.backtest.walkForwardStepFraction || 0.20)));
+    if (raw.length < windowBars + stepBars) return [];
+
+    const preparedMtf = opts.mtfByTf ? MultiTimeframeEngine.prepareHistorical(opts.mtfByTf, symbol, source) : null;
+    const btcSource = Array.isArray(opts.btcCandles) ? opts.btcCandles :
+      (symbol === "BTCUSDT" && opts.mtfByTf && Array.isArray(opts.mtfByTf["4h"]) ? opts.mtfByTf["4h"] :
+        (symbol === "BTCUSDT" && tf === "4h" ? raw : null));
+    const asset4hSource = opts.mtfByTf && Array.isArray(opts.mtfByTf["4h"]) ? opts.mtfByTf["4h"] :
+      (tf === "4h" ? raw : null);
+    const preparedBtc = btcSource ? BTCContextEngine.prepareHistorical(
+      btcSource, asset4hSource || (symbol === "BTCUSDT" ? btcSource : null), "4h", symbol, source
+    ) : null;
+
     const windows = [];
-    for (let start = 0; start + warmup + 80 <= raw.length; start += stepBars) {
-      const end = Math.min(raw.length, start + windowBars);
-      if (end - start < warmup + 80) break;
+    for (let start = 0; start + windowBars <= raw.length; start += stepBars) {
+      const end = start + windowBars;
       const slice = raw.slice(start, end);
-      const endTime = slice[slice.length - 1].closeTime;
-      const wfMtf = {};
-      for (const frame of TF_LIST) {
-        const full = opts.mtfByTf && opts.mtfByTf[frame];
-        wfMtf[frame] = Array.isArray(full) ? full.filter((c) => c && c.closeTime <= endTime) : [];
-      }
-      const wfBtc = Array.isArray(opts.btcCandles) ? opts.btcCandles.filter((c) => c && c.closeTime <= endTime) : null;
-      const result = this.run({ ...opts, rawCandles: slice, mtfByTf: wfMtf, btcCandles: wfBtc });
-      if (result && result.ok) windows.push({
-        window: windows.length + 1, startTime: slice[warmup].openTime, endTime,
-        train: result.splits.train, validation: result.splits.validation,
-        outOfSample: result.splits.test, oosTradeCount: result.oosTradeCount,
-        oosExpectancy: result.expectancy, oosProfitFactor: result.profitFactor,
-        maxDrawdownPct: result.maxDrawdownPct, reliable: result.reliable,
-        warnings: result.historicalWarnings || []
+      const result = this.run({
+        ...opts, rawCandles:slice, btcCandles:btcSource,
+        _preparedMtf:preparedMtf, _preparedBtc:preparedBtc
       });
-      if (end >= raw.length) break;
+      if (result && result.ok) {
+        const oos = result.splits && result.splits.test ? result.splits.test : {};
+        windows.push({
+          window:windows.length+1,
+          startTime:slice[warmup].openTime,
+          endTime:slice[slice.length-1].closeTime,
+          train:result.splits.train,
+          validation:result.splits.validation,
+          outOfSample:oos,
+          oosTradeCount:oos.trades || 0,
+          oosExpectancy:oos.expectancy,
+          oosProfitFactor:oos.profitFactor,
+          oosWinRate:oos.winRate,
+          maxDrawdownPct:oos.maxDrawdownPct,
+          reliable:result.reliable,
+          warnings:result.historicalWarnings || []
+        });
+      }
     }
     return windows;
   },
@@ -3420,18 +3440,46 @@ const BacktestEngine = {
     const calmar = maxDD > 0 ? round(cagrPct / maxDD, 2) : null;
 
     const oosPositions = positions.filter((t) => t.split === "TEST");
+    const oosStats = sumSplit("TEST");
     // Bootstrap CI YALNIZCA OOS benzersiz pozisyonları üzerinden hesaplanır
     const bootstrapCI = this._seededBootstrapCI(oosPositions.map((t) => t.netPnl));
 
     const sumSplit = (name) => {
       const st = positions.filter((t) => t.split === name);
-      return { positions: st.length, trades: st.length, winRate: st.length ? round((st.filter((x) => x.netPnl > 0).length / st.length) * 100, 1) : null, netPnl: round(st.reduce((a, t) => a + t.netPnl, 0), 2) };
+      const winsInSplit = st.filter((x) => x.netPnl > 0);
+      const lossesInSplit = st.filter((x) => x.netPnl < 0);
+      const grossWins = winsInSplit.reduce((a,t)=>a+t.netPnl,0);
+      const grossLosses = Math.abs(lossesInSplit.reduce((a,t)=>a+t.netPnl,0));
+      const splitStart = name === "TRAIN" ? evalStartTs : name === "VALIDATION" ? trainEndTs : valEndTs;
+      let baseEquity = initialCapital;
+      for (const point of equityCurve) {
+        if (point.time >= splitStart) break;
+        baseEquity = point.equity;
+      }
+      let peak = baseEquity, splitMaxDD = 0;
+      for (const point of equityCurve) {
+        if (point.time < splitStart) continue;
+        if (point.equity > peak) peak = point.equity;
+        const dd = peak > 0 ? (peak - point.equity) / peak * 100 : 0;
+        if (dd > splitMaxDD) splitMaxDD = dd;
+      }
+      return {
+        positions:st.length,
+        trades:st.length,
+        winRate:st.length ? round(winsInSplit.length/st.length*100,1) : null,
+        netPnl:round(st.reduce((a,t)=>a+t.netPnl,0),2),
+        profitFactor:grossLosses>0 ? round(grossWins/grossLosses,2) : null,
+        expectancy:st.length ? round(st.reduce((a,t)=>a+t.netPnl,0)/st.length,2) : null,
+        avgR:st.length ? round(mean(st.map((t)=>t.rMultiple).filter(isNum)),2) : null,
+        maxDrawdownPct:round(splitMaxDD,2)
+      };
     };
 
     return {
       ok: true, reliable: historicalCoverageOk, historicalCoverageOk, historicalWarnings,
       statisticalUncertainty: oosPositions.length < 200 ? "İSTATİSTİKSEL AÇIDAN YETERSİZ (<200 OOS işlem)" : "OOS örneklem yeterli (>=200)",
       oosTradeCount: oosPositions.length,
+      oosExpectancy:oosStats.expectancy, oosProfitFactor:oosStats.profitFactor, oosMaxDrawdownPct:oosStats.maxDrawdownPct,
       engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source,
       liquidityQuality: realLiquidityCount === 0 ? "ESTIMATED_OHLCV" : estimatedLiquidityCount === 0 ? "REAL_HISTORICAL" : "MIXED",
       walkForwardWindows: [],
