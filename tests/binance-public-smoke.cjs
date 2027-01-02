@@ -53,9 +53,56 @@ async function main() {
   assert.ok(bookTicker.symbol === "BTCUSDT" && bid > 0 && ask > bid, "Book ticker fiyatları geçersiz");
   const spreadBps = ((ask - bid) / ((ask + bid) / 2)) * 10000;
 
-  const wsResult = await syncLiveDepth();
   console.log("Binance public REST: OK; hosts=" + Array.from(usedHosts).join(",") + "; 1H closed=" + validation.closedCount + "; tickSize=" + priceFilter.tickSize + "; spreadBps=" + spreadBps.toFixed(3));
+  const realOos = await runRealHistoricalBacktest();
+  const wsResult = await syncLiveDepth();
+  console.log("Real market rolling OOS: windows=" + realOos.windows.length + "; reliable=" + realOos.reliableWindows + "; trades=" + realOos.tradeCounts.join(",") + "; top blockers=" + realOos.topBlockers.join(" | "));
   console.log("Binance public WebSocket depth: SYNCED; endpoint=" + wsResult.endpoint + "; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
+}
+
+async function runRealHistoricalBacktest() {
+  const engine = api.MarketDataEngine;
+  const symbol = "BTCUSDT", mainTf = "1h";
+  const fetcher = (path) => getJson(path);
+  const mainResult = await engine.getKlinesBackward(symbol, mainTf, 1500, null, fetcher);
+  assert.ok(mainResult.candles.length >= 1200 && !mainResult.hitPageLimit, "Gerçek 1H backtest geçmişi eksik: " + mainResult.candles.length);
+  const mainCandles = mainResult.candles;
+  const cfg = api.ANALYSIS_CONFIG.backtest;
+  const warmupBars = Math.max(cfg.minWarmupBars || 520, api.ANALYSIS_CONFIG.minimumCandles[mainTf] || 250);
+  assert.ok(mainCandles.length > warmupBars + 504, "Rolling OOS için gerçek 1H mum sayısı yetersiz.");
+  const evalStart = mainCandles[warmupBars].openTime;
+  const endTs = mainCandles[mainCandles.length - 1].closeTime;
+  const mtfByTf = {};
+  const fetchStats = { "1h": { bars: mainCandles.length, pages: mainResult.pages } };
+  for (const tf of api.TF_LIST) {
+    if (tf === mainTf) {
+      mtfByTf[tf] = mainCandles;
+      continue;
+    }
+    const warmupStart = evalStart - (warmupBars + 5) * api.TF_MS[tf];
+    const result = await engine.getKlinesForward(symbol, tf, warmupStart, endTs, fetcher);
+    assert.ok(result.candles.length >= 520 && !result.hitPageLimit, tf + " gerçek MTF geçmişi eksik: " + result.candles.length);
+    mtfByTf[tf] = result.candles;
+    fetchStats[tf] = { bars: result.candles.length, pages: result.pages };
+  }
+  const btcCandles = mtfByTf["4h"];
+  assert.ok(Array.isArray(btcCandles) && btcCandles.length >= 520, "BTC 4H geçmişi eksik.");
+  const opts = {
+    symbol, tf: mainTf, rawCandles: mainCandles, mtfByTf, btcCandles,
+    initialCapital: 10000, isDemo: false
+  };
+  const windows = api.BacktestEngine.runWalkForward(opts);
+  assert.ok(Array.isArray(windows) && windows.length > 0, "Gerçek Binance verisiyle rolling OOS pencere üretilemedi.");
+  const unreliable = windows.filter((window) => !window.reliable);
+  assert.equal(unreliable.length, 0, "Gerçek backtest pencerelerinde MTF/BTC geçmiş kapsamı eksik: " + JSON.stringify(unreliable.map((window) => window.warnings)));
+  const topBlockers = windows.map((window) => window.diagnostics && window.diagnostics.topGate).filter(Boolean);
+  return {
+    windows,
+    reliableWindows: windows.filter((window) => window.reliable).length,
+    tradeCounts: windows.map((window) => window.oosTradeCount),
+    topBlockers,
+    fetchStats
+  };
 }
 
 async function syncLiveDepth() {
