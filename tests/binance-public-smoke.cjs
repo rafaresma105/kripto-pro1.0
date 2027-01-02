@@ -56,7 +56,8 @@ async function main() {
   console.log("Binance public REST: OK; hosts=" + Array.from(usedHosts).join(",") + "; 1H closed=" + validation.closedCount + "; tickSize=" + priceFilter.tickSize + "; spreadBps=" + spreadBps.toFixed(3));
   const realOos = await runRealHistoricalBacktest();
   const wsResult = await syncLiveDepth();
-  console.log("Real market rolling OOS: windows=" + realOos.tradeCounts.length + "; reliable=" + realOos.reliableWindows + "; sensitivity=" + JSON.stringify(realOos.strategyResults.map((item) => ({name:item.name,trades:item.trades,netPnl:item.netPnl,pf:item.profitFactor,expectancy:item.expectancy,maxDD:item.maxDrawdownPct,blockers:item.blockers,topStrategy:item.strategyBlockers,topPlan:item.planBlockers}))));
+  console.log("Real market BTC target sensitivity: " + JSON.stringify(realOos.strategyResults.map((item) => ({name:item.name,trades:item.trades,netPnl:item.netPnl,pf:item.profitFactor,expectancy:item.expectancy,maxDD:item.maxDrawdownPct,blockers:item.blockers,topStrategy:item.strategyBlockers,topPlan:item.planBlockers}))));
+  console.log("Real market ETH/SOL baseline OOS: " + JSON.stringify(realOos.altResults));
   console.log("Binance public WebSocket depth: SYNCED; endpoint=" + wsResult.endpoint + "; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
 }
 
@@ -125,6 +126,46 @@ async function runRealHistoricalBacktest() {
     planConfig.takeProfit1R = baselineTargets.tp1;
     planConfig.takeProfit2R = baselineTargets.tp2;
   }
+  const altResults = [];
+  for (const altSymbol of ["ETHUSDT", "SOLUSDT"]) {
+    const altMainResult = await engine.getKlinesBackward(altSymbol, mainTf, 1500, null, fetcher);
+    assert.ok(altMainResult.candles.length >= 1200 && !altMainResult.hitPageLimit, altSymbol + " 1H geçmişi eksik.");
+    const altMain = altMainResult.candles;
+    const altEvalStart = altMain[warmupBars].openTime;
+    const altEndTs = altMain[altMain.length - 1].closeTime;
+    const altMtf = {};
+    for (const tf of api.TF_LIST) {
+      if (tf === mainTf) {
+        altMtf[tf] = altMain;
+      } else {
+        const start = altEvalStart - (warmupBars + 50) * api.TF_MS[tf];
+        const result = await engine.getKlinesForward(altSymbol, tf, start, altEndTs, fetcher);
+        assert.ok(result.candles.length >= 520 && !result.hitPageLimit, altSymbol + " " + tf + " MTF geçmişi eksik.");
+        altMtf[tf] = result.candles;
+      }
+    }
+    const btcStart = altEvalStart - (warmupBars + 50) * api.TF_MS["4h"];
+    const altBtcResult = await engine.getKlinesForward("BTCUSDT", "4h", btcStart, altEndTs, fetcher);
+    assert.ok(altBtcResult.candles.length >= 520 && !altBtcResult.hitPageLimit, altSymbol + " için BTC 4H geçmişi eksik.");
+    const altWindows = api.BacktestEngine.runWalkForward({
+      symbol: altSymbol, tf: mainTf, rawCandles: altMain, mtfByTf: altMtf,
+      btcCandles: altBtcResult.candles, initialCapital: 10000, isDemo: false
+    });
+    assert.ok(altWindows.length > 0, altSymbol + " için rolling OOS penceresi üretilemedi.");
+    const badCoverage = altWindows.filter((window) => !window.reliable);
+    assert.equal(badCoverage.length, 0, altSymbol + " rolling OOS veri kapsamı eksik: " + JSON.stringify(badCoverage.map((window) => window.warnings)));
+    altResults.push({
+      symbol: altSymbol,
+      trades: altWindows.map((window) => window.oosTradeCount),
+      netPnl: altWindows.map((window) => window.outOfSample.netPnl),
+      profitFactor: altWindows.map((window) => window.outOfSample.profitFactor),
+      expectancy: altWindows.map((window) => window.outOfSample.expectancy),
+      maxDrawdownPct: altWindows.map((window) => window.outOfSample.maxDrawdownPct),
+      blockers: altWindows.map((window) => window.diagnostics && window.diagnostics.topGate),
+      strategyBlockers: altWindows.map((window) => window.diagnostics && window.diagnostics.topStrategyFailure),
+      planBlockers: altWindows.map((window) => window.diagnostics && window.diagnostics.topTradePlanFailure)
+    });
+  }
   const baseline = scenarioResults[0];
   return {
     windows: baseline.trades,
@@ -132,6 +173,7 @@ async function runRealHistoricalBacktest() {
     tradeCounts: baseline.trades,
     topBlockers: baseline.blockers,
     strategyResults: scenarioResults,
+    altResults,
     fetchStats
   };
 }
