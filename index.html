@@ -1904,88 +1904,170 @@ const LiveTradingGate = {
 
 const ManualPositionManager = {
   KEY: "kp_manual_positions_v2",
+  MAX_HISTORY: 2000,
+
   _loadAll(storage = (typeof localStorage !== "undefined" ? localStorage : null)) {
-    if (!storage) return { open: {}, history: [] };
+    if (!storage || typeof storage.getItem !== "function") return { open: {}, history: [] };
     try {
       const raw = JSON.parse(storage.getItem(this.KEY) || "{}");
-      if (!raw || typeof raw !== "object") return { open: {}, history: [] };
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { open: {}, history: [] };
+      const open = {};
+      if (raw.open && typeof raw.open === "object" && !Array.isArray(raw.open)) {
+        for (const [key, value] of Object.entries(raw.open)) {
+          const sym = String(key || "").toUpperCase().trim();
+          if (!sym || !value || typeof value !== "object" ||
+              !isNum(value.entryPrice) || value.entryPrice <= 0 ||
+              !isNum(value.qty) || value.qty <= 0) continue;
+          open[sym] = {
+            symbol: sym, side: "LONG_SPOT",
+            entryPrice: value.entryPrice, qty: value.qty,
+            stopLoss: isNum(value.stopLoss) ? value.stopLoss : null,
+            tp1: isNum(value.tp1) ? value.tp1 : null,
+            tp2: isNum(value.tp2) ? value.tp2 : null,
+            note: String(value.note || "").slice(0, 500),
+            entryTime: isNum(value.entryTime) ? value.entryTime : Date.now(),
+            updatedAt: isNum(value.updatedAt) ? value.updatedAt : Date.now()
+          };
+        }
+      }
       return {
-        open: (raw.open && typeof raw.open === "object") ? raw.open : {},
-        history: Array.isArray(raw.history) ? raw.history : []
+        open,
+        history: Array.isArray(raw.history) ? raw.history.filter((x) => x && typeof x === "object").slice(-this.MAX_HISTORY) : []
       };
     } catch (_) {
       return { open: {}, history: [] };
     }
   },
+
   _saveAll(data, storage = (typeof localStorage !== "undefined" ? localStorage : null)) {
-    if (!storage) return;
-    try { storage.setItem(this.KEY, JSON.stringify(data)); } catch (_) {}
+    if (!storage || typeof storage.setItem !== "function") return false;
+    try {
+      storage.setItem(this.KEY, JSON.stringify(data));
+      return true;
+    } catch (_) {
+      return false;
+    }
   },
+
+  _validatePosition(position) {
+    if (!position || !isNum(position.entryPrice) || position.entryPrice <= 0 ||
+        !isNum(position.qty) || position.qty <= 0) {
+      return "Geçerli giriş fiyatı ve pozitif miktar gereklidir.";
+    }
+    for (const field of ["stopLoss", "tp1", "tp2"]) {
+      const value = position[field];
+      if (value == null) continue;
+      if (!isNum(value) || value <= 0) return field + " fiyatı geçersiz.";
+    }
+    if (isNum(position.stopLoss) && position.stopLoss >= position.entryPrice) {
+      return "Spot LONG stop fiyatı giriş fiyatının altında olmalıdır.";
+    }
+    if (isNum(position.tp1) && position.tp1 <= position.entryPrice) {
+      return "TP1 giriş fiyatının üzerinde olmalıdır.";
+    }
+    if (isNum(position.tp2) && position.tp2 <= position.entryPrice) {
+      return "TP2 giriş fiyatının üzerinde olmalıdır.";
+    }
+    if (isNum(position.tp1) && isNum(position.tp2) && position.tp2 < position.tp1) {
+      return "TP2, TP1 fiyatından düşük olamaz.";
+    }
+    return null;
+  },
+
   add({ symbol, entryPrice, qty, stopLoss = null, tp1 = null, tp2 = null, note = "", entryTime = Date.now() }, storage) {
     const sym = String(symbol || "").toUpperCase().trim();
-    if (!sym || !isNum(entryPrice) || entryPrice <= 0 || !isNum(qty) || qty <= 0) {
-      return { ok: false, error: "Geçerli sembol, giriş fiyatı ve miktar gereklidir." };
-    }
+    if (!sym || sym.length > 30) return { ok: false, error: "Geçerli sembol gereklidir." };
     const db = this._loadAll(storage);
-    db.open[sym] = {
-      symbol: sym, side: "LONG_SPOT", entryPrice: Number(entryPrice), qty: Number(qty),
-      stopLoss: isNum(stopLoss) ? Number(stopLoss) : null,
-      tp1: isNum(tp1) ? Number(tp1) : null,
-      tp2: isNum(tp2) ? Number(tp2) : null,
-      note: String(note || ""), entryTime: isNum(entryTime) ? entryTime : Date.now(), updatedAt: Date.now()
+    if (db.open[sym]) return { ok: false, error: "Bu sembolde açık manuel pozisyon zaten var; üzerine yazılmadı." };
+    const position = {
+      symbol: sym, side: "LONG_SPOT",
+      entryPrice, qty, stopLoss: stopLoss == null ? null : stopLoss,
+      tp1: tp1 == null ? null : tp1, tp2: tp2 == null ? null : tp2,
+      note: String(note || "").slice(0, 500),
+      entryTime: isNum(entryTime) && entryTime > 0 ? entryTime : Date.now(),
+      updatedAt: Date.now()
     };
-    this._saveAll(db, storage);
+    const error = this._validatePosition(position);
+    if (error) return { ok: false, error };
+    db.open[sym] = position;
+    if (!this._saveAll(db, storage)) return { ok: false, error: "Pozisyon yerel depolamaya kaydedilemedi; kayıt yapılmadı." };
     return { ok: true, position: db.open[sym] };
   },
+
   edit(symbol, patch = {}, storage) {
     const sym = String(symbol || "").toUpperCase().trim();
     const db = this._loadAll(storage);
     const cur = db.open[sym];
     if (!cur) return { ok: false, error: "Açık manuel pozisyon bulunamadı." };
-    if (patch.entryPrice != null && (!isNum(patch.entryPrice) || patch.entryPrice <= 0)) return { ok: false, error: "Geçersiz giriş fiyatı." };
-    if (patch.qty != null && (!isNum(patch.qty) || patch.qty <= 0)) return { ok: false, error: "Geçersiz miktar." };
-    db.open[sym] = { ...cur, ...patch, symbol: sym, side: "LONG_SPOT", updatedAt: Date.now() };
-    this._saveAll(db, storage);
+    const allowed = ["entryPrice", "qty", "stopLoss", "tp1", "tp2", "note", "entryTime"];
+    const changes = {};
+    for (const key of allowed) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) changes[key] = patch[key];
+    }
+    if (!Object.keys(changes).length) return { ok: false, error: "Değiştirilecek geçerli alan bulunamadı." };
+    const next = { ...cur, ...changes, symbol: sym, side: "LONG_SPOT", updatedAt: Date.now() };
+    if (Object.prototype.hasOwnProperty.call(changes, "note")) next.note = String(changes.note || "").slice(0, 500);
+    const error = this._validatePosition(next);
+    if (error) return { ok: false, error };
+    if (Object.prototype.hasOwnProperty.call(changes, "entryTime") && (!isNum(next.entryTime) || next.entryTime <= 0)) {
+      return { ok: false, error: "Giriş zamanı geçersiz." };
+    }
+    db.open[sym] = next;
+    if (!this._saveAll(db, storage)) return { ok: false, error: "Değişiklikler yerel depolamaya kaydedilemedi." };
     return { ok: true, position: db.open[sym] };
   },
+
   partialReduce(symbol, reduceQty, exitPrice, storage) {
     const sym = String(symbol || "").toUpperCase().trim();
     const db = this._loadAll(storage);
     const cur = db.open[sym];
     if (!cur) return { ok: false, error: "Açık manuel pozisyon bulunamadı." };
-    if (!isNum(reduceQty) || reduceQty <= 0 || reduceQty > cur.qty) return { ok: false, error: "Azaltma miktarı geçersiz." };
-    const px = isNum(exitPrice) && exitPrice > 0 ? exitPrice : cur.entryPrice;
-    const realizedPnl = (px - cur.entryPrice) * reduceQty;
-    db.history.push({ symbol: sym, action: "PARTIAL_REDUCE", qty: reduceQty, entryPrice: cur.entryPrice, exitPrice: px, realizedPnl: round(realizedPnl, 4), closedAt: Date.now() });
+    if (!isNum(reduceQty) || reduceQty <= 0 || !isNum(cur.qty) || reduceQty > cur.qty) {
+      return { ok: false, error: "Azaltma miktarı geçersiz." };
+    }
+    if (!isNum(exitPrice) || exitPrice <= 0) {
+      return { ok: false, error: "Gerçekleşen satış fiyatı girilmelidir; giriş fiyatı varsayılmaz." };
+    }
+    const realizedPnl = (exitPrice - cur.entryPrice) * reduceQty;
+    db.history.push({
+      symbol: sym, action: "PARTIAL_REDUCE", qty: reduceQty,
+      entryPrice: cur.entryPrice, exitPrice,
+      realizedPnl: round(realizedPnl, 4), closedAt: Date.now()
+    });
+    db.history = db.history.slice(-this.MAX_HISTORY);
     const rem = cur.qty - reduceQty;
-    if (rem <= 1e-12) delete db.open[sym];
-    else db.open[sym] = { ...cur, qty: round(rem, 8), updatedAt: Date.now() };
-    this._saveAll(db, storage);
-    return { ok: true, remainingQty: rem <= 1e-12 ? 0 : round(rem, 8), realizedPnl: round(realizedPnl, 4) };
+    const roundedRem = round(rem, 12);
+    if (roundedRem <= 0) delete db.open[sym];
+    else db.open[sym] = { ...cur, qty: roundedRem, updatedAt: Date.now() };
+    if (!this._saveAll(db, storage)) return { ok: false, error: "Pozisyon azaltımı yerel depolamaya kaydedilemedi." };
+    return { ok: true, remainingQty: roundedRem > 0 ? roundedRem : 0, realizedPnl: round(realizedPnl, 4) };
   },
+
   close(symbol, exitPrice, storage) {
     const sym = String(symbol || "").toUpperCase().trim();
-    const db = this._loadAll(storage);
-    const cur = db.open[sym];
+    const cur = this.getOpen(sym, storage);
     if (!cur) return { ok: false, error: "Açık manuel pozisyon bulunamadı." };
     return this.partialReduce(sym, cur.qty, exitPrice, storage);
   },
+
   remove(symbol, storage) {
     const sym = String(symbol || "").toUpperCase().trim();
     const db = this._loadAll(storage);
+    if (!db.open[sym]) return { ok: false, error: "Silinecek açık manuel pozisyon bulunamadı." };
     delete db.open[sym];
-    this._saveAll(db, storage);
+    if (!this._saveAll(db, storage)) return { ok: false, error: "Kayıt yerel depolamadan silinemedi." };
     return { ok: true };
   },
+
   getOpen(symbol, storage) {
     const db = this._loadAll(storage);
     return symbol ? (db.open[String(symbol).toUpperCase().trim()] || null) : db.open;
   },
+
   getHistory(storage) {
     return this._loadAll(storage).history;
   }
 };
-
 const HistoricalLiquidityProvider = {
   // Backtestte ASLA bugünkü canlı veya gelecekteki order book verisini kullanmaz.
   getAtTime({ symbol, bar, barCloseTime, historicalSnapshots = null, baseSpreadBps = 2 }) {
