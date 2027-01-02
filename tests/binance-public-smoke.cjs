@@ -55,7 +55,7 @@ async function main() {
 
   const wsResult = await syncLiveDepth();
   console.log("Binance public REST: OK; hosts=" + Array.from(usedHosts).join(",") + "; 1H closed=" + validation.closedCount + "; tickSize=" + priceFilter.tickSize + "; spreadBps=" + spreadBps.toFixed(3));
-  console.log("Binance public WebSocket depth: SYNCED; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
+  console.log("Binance public WebSocket depth: SYNCED; endpoint=" + wsResult.endpoint + "; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
 }
 
 async function syncLiveDepth() {
