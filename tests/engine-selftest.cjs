@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const repoRoot = path.resolve(__dirname, "..");
 const html = fs.readFileSync(path.join(repoRoot, "index.html"), "utf8");
-const match = html.match(/<script>([\\s\\S]*?)<\\/script>/i);
+const match = html.match(/<script>([\s\S]*?)<\/script>/i);
 assert.ok(match, "index.html içindeki motor script'i bulunamadı");
 
 const moduleShim = { exports: {} };
@@ -16,12 +16,12 @@ assert.equal(typeof api.SelfTestEngine?.runAll, "function", "SelfTestEngine dı�
 assert.equal(typeof api.BacktestEngine?.runWalkForward, "function", "runWalkForward dışa aktarılmamış");
 
 const report = api.SelfTestEngine.runAll();
-console.log(`Motor testleri: ${report.passed}/${report.total} geçti; ${report.failed} başarısız.`);
+console.log(\`Motor testleri: \${report.passed}/\${report.total} geçti; \${report.failed} başarısız.\`);
 for (const item of report.tests.filter((t) => t.status !== "PASS")) {
-  console.error(`FAIL #${item.id} ${item.name}: ${item.error || item.actual}`);
+  console.error(\`FAIL #\${item.id} \${item.name}: \${item.error || item.actual}\`);
 }
 assert.equal(report.failed, 0, "Motor SelfTestEngine testlerinde hata var");
-assert.ok(report.total >= 234, `Test sayısı beklenenden düşük: ${report.total}`);
+assert.ok(report.total >= 234, \`Test sayısı beklenenden düşük: \${report.total}\`);
 
 const shortHistory = api.MarketDataEngine.makeDemo("BTCUSDT", "1h", 620);
 const shortWindows = api.BacktestEngine.runWalkForward({
@@ -35,11 +35,11 @@ const windows = api.BacktestEngine.runWalkForward({
 });
 assert.ok(windows.length > 0, "Yeterli geçmişte rolling OOS penceresi üretilmedi");
 for (const w of windows) {
-  assert.ok(w.diagnostics, `Pencere ${w.window}: TEST teşhisi eksik`);
-  assert.ok(Number.isFinite(w.diagnostics.evaluatedBars), `Pencere ${w.window}: evaluatedBars geçersiz`);
-  assert.ok(Number.isFinite(w.diagnostics.validDecisionBars), `Pencere ${w.window}: validDecisionBars geçersiz`);
-  assert.ok(Number.isFinite(w.diagnostics.queuedEntries), `Pencere ${w.window}: queuedEntries geçersiz`);
-  assert.ok(Number.isFinite(w.diagnostics.executedEntries), `Pencere ${w.window}: executedEntries geçersiz`);
+  assert.ok(w.diagnostics, \`Pencere \${w.window}: TEST teşhisi eksik\`);
+  assert.ok(Number.isFinite(w.diagnostics.evaluatedBars), \`Pencere \${w.window}: evaluatedBars geçersiz\`);
+  assert.ok(Number.isFinite(w.diagnostics.validDecisionBars), \`Pencere \${w.window}: validDecisionBars geçersiz\`);
+  assert.ok(Number.isFinite(w.diagnostics.queuedEntries), \`Pencere \${w.window}: queuedEntries geçersiz\`);
+  assert.ok(Number.isFinite(w.diagnostics.executedEntries), \`Pencere \${w.window}: executedEntries geçersiz\`);
 }
 
 console.log("Rolling OOS pencereleri:", windows.map((w) => ({
