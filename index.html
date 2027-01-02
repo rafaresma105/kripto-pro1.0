@@ -4781,12 +4781,54 @@ function renderTfBar() {
 }
 function syncDock() { document.querySelectorAll(".dock-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === STATE.tab)); }
 
+function bindCoinAutocomplete() {
+  const input = $("searchInput"), drop = $("searchDrop");
+  if (!input || !drop) return;
+  let symbolsPromise = null;
+  let activeItems = [];
+  const hide = () => { drop.style.display = "none"; drop.innerHTML = ""; activeItems = []; };
+  const loadSymbols = () => {
+    if (!symbolsPromise) symbolsPromise = MarketDataEngine.fetchJson("/ticker/24hr", MarketDataEngine.TIMEOUT_MS)
+      .then((rows) => (Array.isArray(rows) ? rows : [])
+        .filter((t) => t.symbol && /^[A-Z0-9]+USDT$/.test(t.symbol) &&
+          !/(UP|DOWN|BULL|BEAR|USDC|BUSD|FDUSD|TUSD|DAI|EUR|USDP)USDT$/.test(t.symbol))
+        .map((t) => ({ symbol: t.symbol, volume: Number(t.quoteVolume) || 0, price: Number(t.lastPrice) || 0 }))
+        .sort((a, b) => b.volume - a.volume))
+      .catch(() => []);
+    return symbolsPromise;
+  };
+  const show = async () => {
+    const query = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!query) { hide(); return; }
+    const symbols = await loadSymbols();
+    if (input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") !== query) return;
+    const normalized = query.endsWith("USDT") ? query : query + "USDT";
+    activeItems = symbols.filter((x) => x.symbol.startsWith(query) || x.symbol === normalized).slice(0, 12);
+    if (!activeItems.length) { hide(); return; }
+    drop.innerHTML = activeItems.map((x) => '<button type="button" data-coin="' + x.symbol + '"><span><strong>' + x.symbol.replace("USDT", "") + '</strong><span style="color:var(--text-muted)"> / USDT</span></span><span style="color:var(--text-muted);font-variant-numeric:tabular-nums">' + (x.price ? x.price.toLocaleString("en-US", { maximumFractionDigits: 8 }) : "") + '</span></button>').join("");
+    drop.style.display = "block";
+    drop.querySelectorAll("[data-coin]").forEach((button) => {
+      button.onclick = () => { const symbol = button.dataset.coin; hide(); input.value = symbol; loadSymbol(symbol, false); };
+    });
+  };
+  input.addEventListener("input", show);
+  input.addEventListener("focus", () => { if (input.value.trim()) show(); });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hide();
+    if (event.key === "Enter" && activeItems.length && drop.style.display === "block") {
+      event.preventDefault(); const symbol = activeItems[0].symbol; hide(); input.value = symbol; loadSymbol(symbol, false);
+    }
+  });
+  document.addEventListener("click", (event) => { if (!event.target.closest(".search-input-wrap")) hide(); });
+}
+
 async function init() {
   applyTheme(); renderTfBar();
   document.querySelectorAll(".dock-btn").forEach((b) => { b.onclick = () => { STATE.tab = b.dataset.tab; syncDock(); render(); }; });
   if ($("themeBtn")) $("themeBtn").onclick = () => { STATE.theme = STATE.theme === "dark" ? "light" : "dark"; localStorage.setItem("kp_theme", STATE.theme); applyTheme(); };
   if ($("demoBtn")) $("demoBtn").onclick = () => { STATE.demo = !STATE.demo; $("demoBtn").classList.toggle("demo-on", STATE.demo); loadSymbol(STATE.symbol, false); };
   if ($("searchForm")) $("searchForm").onsubmit = (e) => { e.preventDefault(); loadSymbol($("searchInput").value || STATE.symbol, false); };
+  bindCoinAutocomplete();
   if ($("testsBtn")) $("testsBtn").onclick = () => { STATE.selfTestReport = SelfTestEngine.runAll(); render(); };
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
   await MarketDataEngine.syncClock();
