@@ -4134,20 +4134,22 @@ const SelfTestEngine = {
       if(!r.ok || !d || d.evaluatedBars<=0 || !isNum(d.validDecisionBars) || !isNum(d.buySignals) || !isNum(d.strategyBuySignals) || !isNum(d.queuedEntries) || !isNum(d.executedEntries) || !d.gateFailures || !d.strategyFailures || !d.tradePlanFailures || !d.topStrategyFailure || !d.topTradePlanFailure) throw new Error(JSON.stringify(d));
       return `TEST bars=${d.evaluatedBars}, valid=${d.validDecisionBars}, BUY=${d.buySignals}, strategyBUY=${d.strategyBuySignals}, queued=${d.queuedEntries}, filled=${d.executedEntries}, top=${d.topGate}`;
     });
-    test(236, "V10.4: OHLCV tarihsel likiditesi gerçek derinlik gibi sunulmaz", "estimated depth/impact=null", () => {
-      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",260), bar=b[259];
-      const estimated=HistoricalLiquidityProvider.getAtTime({symbol:"BTCUSDT",bar,barCloseTime:bar.closeTime,baseSpreadBps:2});
-      if(!estimated.isEstimated || estimated.source!=="ESTIMATED_OHLCV" || estimated.depthToOrderRatio!==null || estimated.estimatedImpactBps!==null) throw new Error(JSON.stringify(estimated));
-      const historical=LiquidityEngine.evaluate("BTCUSDT",estimated,null,bar.closeTime);
-      const falselyLive=LiquidityEngine.evaluate("BTCUSDT",{...estimated,strictLive:true},null,bar.closeTime);
-      if(!historical.ok || falselyLive.ok) throw new Error(JSON.stringify({historical,falselyLive}));
-      return "tarihsel tahmin spread ile sınırlı; strict-live reddedildi";
-    });
     test(235, "V10.4: Net R:R hesaplaması gidiş-dönüş maliyetlerini içerir", "R=3, cost=0.32, netRR≈1.71", () => {
       const p=TradePlanEngine.build({entry:100,atr:2,structure:null,feeBps:10,slipBps:5,spreadBps:2,minNetRR:1.8});
       const expected=(6-0.32)/(3+0.32);
       if(p.valid || p.netRR>=1.8 || !approx(p.netRR,expected,0.01)) throw new Error(JSON.stringify({actual:p.netRR,expected,valid:p.valid}));
       return `netRR=${p.netRR}, expected=${expected.toFixed(3)}`;
+    });
+    test(236, "V10.4: OHLCV tarihsel likiditesi gerçek derinlik gibi sunulmaz", "backtest tahmini, strict-live reddedilir", () => {
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",260), bar=b[259];
+      const estimated=HistoricalLiquidityProvider.getAtTime({symbol:"BTCUSDT",bar,barCloseTime:bar.closeTime,baseSpreadBps:2});
+      if(!estimated.isEstimated || estimated.source!=="ESTIMATED_OHLCV" || estimated.depthToOrderRatio!==null || estimated.estimatedImpactBps!==null) throw new Error(JSON.stringify(estimated));
+      const historical=LiquidityEngine.evaluate("BTCUSDT",estimated,null,bar.closeTime);
+      const falselyLive=LiquidityEngine.evaluate("BTCUSDT",{...estimated,strictLive:true},null,bar.closeTime);
+      const backtestDecision=SignalDecisionEngine.evaluateAtIndex({symbol:"BTCUSDT",tf:"1h",candles:b,idx:259,liquidity:estimated,isDemo:false,isBacktest:true,nowMs:bar.closeTime});
+      const liveDecision=SignalDecisionEngine.evaluateAtIndex({symbol:"BTCUSDT",tf:"1h",candles:b,idx:259,liquidity:estimated,isDemo:false,nowMs:bar.closeTime});
+      if(!historical.ok || falselyLive.ok || !backtestDecision.liquidity.ok || liveDecision.liquidity.ok) throw new Error(JSON.stringify({historical,falselyLive,backtest:backtestDecision.liquidity,live:liveDecision.liquidity}));
+      return "backtest tahmini likiditeyi kullanır; canlı kapı strict kalır";
     });
     test(234, "V10.4: Kısa geçmiş rolling OOS üretmez", "windows=0", () => {
       const b=MarketDataEngine.makeDemo("BTCUSDT","1h",620);
