@@ -4496,10 +4496,14 @@ function wirePositionUi() {
   if ($("mpAddBtn")) $("mpAddBtn").onclick = () => {
     const symbol = MarketDataEngine.normalizeSymbol($("mpSymbol").value);
     if (ManualPositionManager.getOpen(symbol)) { $("mpMessage").textContent = "Bu sembolde açık kayıt var; mevcut pozisyonu düzenleyin."; return; }
+    const optionalInput = (id) => {
+      const raw = $(id).value.trim();
+      return raw === "" ? null : Number(raw);
+    };
     const result = ManualPositionManager.add({
       symbol, entryPrice: Number($("mpEntry").value), qty: Number($("mpQty").value),
-      stopLoss: Number($("mpSL").value) || null, tp1: Number($("mpTP1").value) || null,
-      tp2: Number($("mpTP2").value) || null, note: $("mpNote").value
+      stopLoss: optionalInput("mpSL"), tp1: optionalInput("mpTP1"),
+      tp2: optionalInput("mpTP2"), note: $("mpNote").value
     });
     $("mpMessage").textContent = result.ok ? "Pozisyon yerel olarak kaydedildi." : result.error;
     if (result.ok) refreshManualPositionState();
@@ -4507,12 +4511,17 @@ function wirePositionUi() {
   document.querySelectorAll("[data-position-card]").forEach((card) => {
     const symbol = card.getAttribute("data-position-card");
     const val = (selector) => card.querySelector(selector) ? Number(card.querySelector(selector).value) : null;
+    const optionalVal = (selector) => {
+      const el = card.querySelector(selector);
+      if (!el || el.value.trim() === "") return null;
+      return Number(el.value);
+    };
     card.querySelector("[data-save-position]").onclick = () => {
       const result = ManualPositionManager.edit(symbol, {
         entryPrice: val("[data-edit-entry]"), qty: val("[data-edit-qty]"),
-        stopLoss: val("[data-edit-sl]") || null,
-        tp1: val("[data-edit-tp1]") || null,
-        tp2: val("[data-edit-tp2]") || null
+        stopLoss: optionalVal("[data-edit-sl]"),
+        tp1: optionalVal("[data-edit-tp1]"),
+        tp2: optionalVal("[data-edit-tp2]")
       });
       if (!result.ok) alert(result.error); else refreshManualPositionState();
     };
