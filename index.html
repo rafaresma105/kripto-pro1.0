@@ -3512,7 +3512,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 215 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
+   16. SelfTestEngine — 220 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -3822,6 +3822,53 @@ const SelfTestEngine = {
     test(213, "V10.2: BTC 4H farklı 4 TF seçiminde değişmez", "WRONG_TIMEFRAME engelli", () => { const b15 = MarketDataEngine.makeDemo("BTCUSDT", "15m", 260); const r = BTCContextEngine.evaluate(b15, b15, "4h", b15[259].closeTime, "SOLUSDT", "DEMO"); if (r.btcTrend !== "WRONG_TIMEFRAME") throw new Error("err"); return "ok"; });
     test(214, "V10.2: Manuel pozisyon yokken EXIT/REDUCE yok", "WAIT", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260, { drift: -0.005 }); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, openPosition: null, isDemo: true, nowMs: b[259].closeTime + 1000 }); if (r.action === "EXIT" || r.action === "REDUCE") throw new Error(r.action); return r.action; });
     test(215, "V10.2: Sembol bazlı OrderBook izole", "ayrı", () => { const a = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 1, bids: [["60000", "1"]], asks: [["60001", "1"]] }, 1000); const b = OrderBookSyncManager.createState("ETHUSDT"); if (b.synced || b.bids.size !== 0 || a.symbol === b.symbol) throw new Error("karıştı"); return "izole"; });
+    test(216, "V10.4: Hazır pivot analizi nedensel ve eşdeğer", "seçili indekslerde aynı yapı", () => {
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",320), ind=IndicatorEngine.computeAll(b,"BTCUSDT","1h",true,"DEMO");
+      const p=MarketStructureEngine.prepareHistorical(b,ind.atr14,3,3);
+      for(const i of [30,75,150,250,300,319]){
+        const a=MarketStructureEngine.analyze(b,ind.atr14,3,3,i), q=MarketStructureEngine.analyzePrepared(p,i);
+        if(a.state!==q.state || a.lastHigh?.idx!==q.lastHigh?.idx || a.lastLow?.idx!==q.lastLow?.idx ||
+           a.nearestSupport!==q.nearestSupport || a.nearestResistance!==q.nearestResistance) throw new Error("indeks "+i);
+      }
+      return "6 indeks eşleşti";
+    });
+    test(217, "V10.4: Hazır MTF geçmişi standart analizle aynı", "skor ve TF ayrıntıları eşleşir", () => {
+      const data={}; for(const frame of TF_LIST) data[frame]=MarketDataEngine.makeDemo("BTCUSDT",frame,300);
+      const cutoff=data["1h"][299].closeTime;
+      const a=MultiTimeframeEngine.evaluate(data,cutoff,"BTCUSDT","DEMO");
+      const p=MultiTimeframeEngine.prepareHistorical(data,"BTCUSDT","DEMO");
+      const q=MultiTimeframeEngine.evaluatePrepared(p,cutoff,"BTCUSDT","DEMO");
+      if(a.complete!==q.complete || a.score!==q.score || a.availableCount!==q.availableCount) throw new Error("MTF özet");
+      for(const frame of TF_LIST){
+        if(a.details[frame].available!==q.details[frame].available ||
+           a.details[frame].trendScore!==q.details[frame].trendScore ||
+           a.details[frame].lastCloseTime!==q.details[frame].lastCloseTime) throw new Error(frame);
+      }
+      return "4 TF eşleşti";
+    });
+    test(218, "V10.4: Hazır BTC 4H bağlamı standart analizle aynı", "trend, skor ve korelasyon eşleşir", () => {
+      const btc=MarketDataEngine.makeDemo("BTCUSDT","4h",300), asset=MarketDataEngine.makeDemo("ETHUSDT","4h",300), cutoff=btc[299].closeTime;
+      const a=BTCContextEngine.evaluate(btc,asset,"4h",cutoff,"ETHUSDT","DEMO");
+      const p=BTCContextEngine.prepareHistorical(btc,asset,"4h","ETHUSDT","DEMO");
+      const q=BTCContextEngine.evaluatePrepared(p,cutoff);
+      if(a.available!==q.available || a.btcTrend!==q.btcTrend || a.score!==q.score || a.correlation!==q.correlation) throw new Error("BTC bağlamı");
+      return "eşleşti";
+    });
+    test(219, "V10.4: Backtest OOS istatistiklerini ayrı raporlar", "TEST split metrikleri mevcut", () => {
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",350);
+      const r=BacktestEngine.run({symbol:"BTCUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
+      if(!r.ok || !r.splits.test || !("profitFactor" in r.splits.test) ||
+         !("expectancy" in r.splits.test) || !isNum(r.splits.test.maxDrawdownPct) ||
+         r.oosTradeCount!==r.splits.test.trades || r.oosExpectancy!==r.splits.test.expectancy ||
+         r.oosProfitFactor!==r.splits.test.profitFactor) throw new Error("OOS ayrımı hatalı");
+      return "TEST split metrikleri ayrık";
+    });
+    test(220, "V10.4: Altcoin Backtest BTC 4H yoksa güvenilir sayılmaz", "reliable=false", () => {
+      const b=MarketDataEngine.makeDemo("ETHUSDT","1h",350);
+      const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
+      if(r.reliable || !r.historicalWarnings.some((w)=>w.includes("BTC 4H"))) throw new Error("BTC 4H eksikliği gizlendi");
+      return "BTC 4H eksikliği engellendi";
+    });
 
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
