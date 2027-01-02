@@ -4165,6 +4165,13 @@ const SelfTestEngine = {
       if(!historical.ok || falselyLive.ok || !backtestDecision.liquidity.ok || liveDecision.liquidity.ok) throw new Error(JSON.stringify({historical,falselyLive,backtest:backtestDecision.liquidity,live:liveDecision.liquidity}));
       return "backtest tahmini likiditeyi kullanır; canlı kapı strict kalır";
     });
+    test(237, "V10.4: Binance Spot WebSocket uçları doğru sırayla yedeklenir", "443 → 9443 → market-data-only", () => {
+      const sequence=Array.from({length:5},(_,i)=>BINANCE_WS_BASES[i % BINANCE_WS_BASES.length]);
+      const expected=["wss://stream.binance.com:443","wss://stream.binance.com:9443","wss://data-stream.binance.vision","wss://stream.binance.com:443","wss://stream.binance.com:9443"];
+      if(JSON.stringify(sequence)!==JSON.stringify(expected) || new Set(BINANCE_WS_BASES).size!==3) throw new Error(JSON.stringify(sequence));
+      return sequence.slice(0,3).map((url)=>url.replace("wss://","")).join(" → ");
+    });
+
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
   }
