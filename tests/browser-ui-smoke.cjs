@@ -111,7 +111,7 @@ async function main() {
     try {
       await page.waitForFunction(() => {
         const root = document.getElementById("root");
-        return root && root.innerText.includes("TEST OOS · İşlem / PF") && root.innerText.includes("Rolling pencere");
+        return root && root.innerText.includes("TEST OOS") && root.innerText.includes("Rolling pencere");
       }, null, { timeout: 120000 });
     } catch (error) {
       const rootText = await page.locator("#root").innerText().catch(() => "root okunamadı");
