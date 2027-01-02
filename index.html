@@ -3857,7 +3857,7 @@ const SelfTestEngine = {
     test(138, "V10: OrderBookSyncManager sequence gap defteri temizler", "synced=false", () => { let s = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 10, bids: [["50", "1"]], asks: [["51", "2"]] }, 1000); s = OrderBookSyncManager.applyDepthUpdate(s, { U: 15, u: 16, b: [], a: [] }, 1005); if (s.synced || !s.gapDetected || s.bids.size !== 0) throw new Error("gap kaçtı"); return "temizlendi"; });
     test(139, "V10.4: REST snapshot computeMetrics gerçek metrikleri üretir", "spread/imbalance/impact", () => { const snap={symbol:"BTCUSDT",lastUpdateId:10,bids:[["100","100"]],asks:[["100.05","100"]]}; const m=OrderBookSyncManager.computeSnapshotMetrics(snap,1000,1000,1200); if (!m.available || !isNum(m.spreadBps) || !isNum(m.imbalance) || !isNum(m.estimatedImpactBps) || m.bookDataAgeMs !== 200) throw new Error(JSON.stringify(m)); return "spread="+m.spreadBps+"bps"; });
     test(140, "V10: Sadece spread verisi strictLive kapısını geçemez", "ok=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 2, strictLive: true }); if (l.ok !== false) throw new Error("geçti"); return "engellendi"; });
-    test(141, "V10: Eski order book (>2000ms) reddedilir", "ok=false", () => { const s = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 10, bids: [["100", "50"]], asks: [["100.05", "50"]] }, 1000); const m = OrderBookSyncManager.computeMetrics(s, 500, 5000); const l = LiquidityEngine.evaluate("BTCUSDT", m); if (l.ok !== false) throw new Error("eski OB geçti"); return "reddedildi"; });
+    test(141, "V10.4: Eski REST order book (>2000ms) reddedilir", "ok=false", () => { const snap={symbol:"BTCUSDT",lastUpdateId:10,bids:[["100","50"]],asks:[["100.05","50"]]}; const m=OrderBookSyncManager.computeSnapshotMetrics(snap,500,1000,5000); const l=LiquidityEngine.evaluate("BTCUSDT",m); if(l.ok!==false || m.bookDataAgeMs!==4000) throw new Error(JSON.stringify({m,l})); return "reddedildi"; });
     test(142, "V10: Eksik order book ile BUY üretilmez", "action!=BUY", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, liquidity: null, nowMs: b[259].closeTime + 1000, isDemo: false }); if (r.action === "BUY") throw new Error("BUY!"); return r.action; });
     test(143, "V10: Sahte 10.000 USDT varsayımı kaldırıldı", "positionSize=null", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, manualEquity: null, nowMs: b[259].closeTime + 1000, isDemo: true }); if (r.positionSize !== null || r.riskPercent !== null) throw new Error("sahte bakiye!"); return "null"; });
     test(144, "V10: Manuel sermaye girilince RiskEngine çalışır", "positionSize>0", () => { const r = RiskEngine.calc({ balance: 2500, riskPct: 0.5, entry: 100, stop: 97, tp1: 106 }); if (!r.ok || !(r.qty > 0)) throw new Error(r.error); return `qty=${r.qty}`; });
@@ -3880,7 +3880,7 @@ const SelfTestEngine = {
     test(158, "V10.4: REST snapshot referans tutarı hesap bakiyesi değildir notu içerir", "mevcut", () => { const snap={symbol:"BTCUSDT",lastUpdateId:1,bids:[["100","50"]],asks:[["100.1","50"]]}; const m=OrderBookSyncManager.computeSnapshotMetrics(snap,1000,1000,1050); if(!m.refOrderNote || !m.refOrderNote.includes("hesap bakiyesi")) throw new Error("not yok"); return "ok"; });
     test(159, "V10.1: Sadece spread strictLive geçemez", "ok=false", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 1, strictLive: true }); if (l.ok) throw new Error("geçti"); return "engellendi"; });
     test(160, "V10.1: Gerçek OB yoksa canlı AL üretilmez", "action!=BUY", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, liquidity: null, nowMs: b[259].closeTime + 1000, isDemo: false }); if (r.action === "BUY") throw new Error("BUY!"); return r.action; });
-    test(161, "V10.1: Eski OB (>2000ms) reddedilir", "ok=false", () => { const s = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 1, bids: [["100", "50"]], asks: [["100.05", "50"]] }, 1000); const m = OrderBookSyncManager.computeMetrics(s, 1000, 4000); const l = LiquidityEngine.evaluate("BTCUSDT", m); if (l.ok) throw new Error("geçti"); return "reddedildi"; });
+    test(161, "V10.4: Eski REST order book (>2000ms) reddedilir", "ok=false", () => { const snap={symbol:"BTCUSDT",lastUpdateId:1,bids:[["100","50"]],asks:[["100.05","50"]]}; const m=OrderBookSyncManager.computeSnapshotMetrics(snap,1000,1000,4000); const l=LiquidityEngine.evaluate("BTCUSDT",m); if(l.ok || m.bookDataAgeMs!==3000) throw new Error(JSON.stringify({m,l})); return "reddedildi"; });
     test(162, "V10.1: MarketDataEngine.getOrderBookSnapshot fonksiyonu mevcut", "function", () => { if (typeof MarketDataEngine.getOrderBookSnapshot !== "function") throw new Error("yok"); return "ok"; });
     test(163, "V10.1: BTCUSDT 1H verisi 4H filtresinden reddedilir", "WRONG_TIMEFRAME", () => { const b1h = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = BTCContextEngine.evaluate(b1h, b1h, "4h", b1h[259].closeTime, "BTCUSDT", "DEMO"); if (r.btcTrend !== "WRONG_TIMEFRAME") throw new Error(r.btcTrend); return "reddedildi"; });
     test(164, "V10.1: BTCUSDT 15M verisi 4H filtresinden reddedilir", "WRONG_TIMEFRAME", () => { const b15 = MarketDataEngine.makeDemo("BTCUSDT", "15m", 260); const r = BTCContextEngine.evaluate(b15, b15, "4h", b15[259].closeTime, "BTCUSDT", "DEMO"); if (r.btcTrend !== "WRONG_TIMEFRAME") throw new Error(r.btcTrend); return "reddedildi"; });
@@ -4137,6 +4137,7 @@ async function requestOrderBookSnapshot(symbol, wsRef = null) {
     const snap = await MarketDataEngine.getOrderBookSnapshot(symbol, 100);
     if (reqId !== STATE.reqId || token !== STATE.obSnapshotRequestId || symbol !== STATE.symbol ||
         (wsRef && STATE.ws !== wsRef)) return;
+    if (STATE.obState && STATE.obState.synced && !STATE.obState.gapDetected) return;
     if (!snap || snap.symbol !== symbol) throw new Error("Order book snapshot alınamadı.");
     const current = STATE.obState && STATE.obState.symbol === symbol
       ? STATE.obState : OrderBookSyncManager.createState(symbol);
@@ -4241,6 +4242,10 @@ function connectCombinedWS(symbol) {
             if (STATE.obSnapshotTimer) clearTimeout(STATE.obSnapshotTimer);
             STATE.obSnapshotTimer = null;
             STATE.obSnapshotAttempts = 0;
+            if (STATE.obSnapshotInFlight) {
+              STATE.obSnapshotRequestId++;
+              STATE.obSnapshotInFlight = false;
+            }
           }
           STATE.liquidity = mergeCurrentLiquidityMetrics();
           if (STATE.obState.gapDetected) {
