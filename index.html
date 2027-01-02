@@ -442,7 +442,7 @@
    TrendEngine · MomentumEngine · VolumeEngine · VolatilityRegimeEngine
    StrategyEngine (A: Trend · B: Breakout · C: Mean Reversion)
    MultiTimeframeEngine · BTCContextEngine · TradePlanEngine
-   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (225 Test)
+   SignalDecisionEngine · RiskEngine · BacktestEngine · SelfTestEngine (229 Test)
    ============================================================================ */
 
 const ENGINE_VERSION = "analysis-v10.4-public-spot";
@@ -3628,7 +3628,7 @@ const BacktestEngine = {
 };
 
 /* ============================================================================
-   16. SelfTestEngine — 225 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
+   16. SelfTestEngine — 229 Bağımsız Doğrulama Testi (189 Önceki + 26 Yeni V10.2 Gerçek Entegrasyon)
    ============================================================================ */
 const SelfTestEngine = {
   runAll() {
@@ -3912,7 +3912,7 @@ const SelfTestEngine = {
 
 
     // V10.2 Gerçek Entegrasyon Testleri (190–215)
-    test(190, "V10.2: Depth yaşı ticker yaşından bağımsızdır", "tickerAgeMs=null", () => { const s = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"), { lastUpdateId: 10, bids: [["100", "50"]], asks: [["100.05", "50"]] }, 1000); const m = OrderBookSyncManager.computeMetrics(s, 500, 1200); if (m.bookDataAgeMs !== 200 || m.tickerAgeMs !== null) throw new Error(JSON.stringify(m)); return "ayrı"; });
+    test(190, "V10.4: REST snapshot yaşı ticker yaşından bağımsızdır", "tickerAgeMs=null", () => { const snap = { symbol:"BTCUSDT", lastUpdateId:10, bids:[["100","50"]], asks:[["100.05","50"]] }; const m = OrderBookSyncManager.computeSnapshotMetrics(snap,500,1000,1200); if (m.bookDataAgeMs !== 200 || m.tickerAgeMs !== null || m.source !== "REST_ORDERBOOK_SNAPSHOT") throw new Error(JSON.stringify(m)); return "REST ve ticker yaşı ayrı"; });
     test(191, "V10.2: strictLive canlı modda ticker-only reddedilir", "ok=false", () => { const b = MarketDataEngine.makeDemo("BTCUSDT", "1h", 260); const r = SignalDecisionEngine.analyze({ symbol: "BTCUSDT", tf: "1h", rawCandles: b, liquidity: { spreadBps: 2 }, nowMs: b[259].closeTime + 1000, isDemo: false }); if (r.liquidity.ok !== false || r.action === "BUY") throw new Error("ticker-only geçti!"); return "reddedildi"; });
     test(192, "V10.2: maxTickerAgeMs = 3000ms sınırı", "3500ms reddedilir", () => { const l = LiquidityEngine.evaluate("BTCUSDT", { spreadBps: 4, strictLive: true, bookDataAgeMs: 500, tickerAgeMs: 3500, depthToOrderRatio: 20, estimatedImpactBps: 3 }); if (l.ok) throw new Error("geçti"); return "reddedildi"; });
     test(193, "V10.2: MTF hiyerarşik ağırlıklar (1d>4h>1h>15m)", "1d=0.35", () => { const mw = ANALYSIS_CONFIG.mtfWeights; if (!(mw["1d"] > mw["4h"] && mw["4h"] > mw["1h"] && mw["1h"] > mw["15m"])) throw new Error(JSON.stringify(mw)); return "ok"; });
@@ -4023,6 +4023,34 @@ const SelfTestEngine = {
       return "geçersiz kayıtlar ayıklandı";
     });
 
+    test(226, "V10.4: WS snapshot ilk sequence olayı gelene kadar bekler", "synced=false", () => {
+      const snap={symbol:"BTCUSDT",lastUpdateId:50,bids:[["100","2"]],asks:[["101","3"]]};
+      const state=OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"),snap,1000);
+      const metrics=OrderBookSyncManager.computeMetrics(state,1000,1001);
+      if(state.synced || !state.snapshotReady || metrics.available) throw new Error("doğrulanmamış snapshot kullanılabilir");
+      return "ilk U/u bekleniyor";
+    });
+    test(227, "V10.4: WS sequence köprüsü defteri senkronize eder", "lastUpdateId=52", () => {
+      const snap={symbol:"BTCUSDT",lastUpdateId:50,bids:[["100","2"]],asks:[["101","3"]]};
+      const state=OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"),snap,1000);
+      const next=OrderBookSyncManager.applyDepthUpdate(state,{U:51,u:52,b:[["100","4"]],a:[]},1100);
+      if(!next.synced || next.snapshotReady || next.lastUpdateId!==52 || next.bids.get(100)!==4) throw new Error(JSON.stringify({synced:next.synced,id:next.lastUpdateId}));
+      return "id=52";
+    });
+    test(228, "V10.4: WS ilk olay sequence gap içerirse defter reddedilir", "gapDetected=true", () => {
+      const snap={symbol:"BTCUSDT",lastUpdateId:50,bids:[["100","2"]],asks:[["101","3"]]};
+      const state=OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState("BTCUSDT"),snap,1000);
+      const next=OrderBookSyncManager.applyDepthUpdate(state,{U:53,u:54,b:[["100","9"]],a:[]},1100);
+      if(next.synced || !next.gapDetected || next.bids.size!==0 || next.asks.size!==0) throw new Error("sequence gap kabul edildi");
+      return "gap fail-closed";
+    });
+    test(229, "V10.4: REST snapshot tek başına ayrı likidite metriği sağlar", "REST source", () => {
+      const snap={symbol:"ETHUSDT",lastUpdateId:80,bids:[["200","20"]],asks:[["200.1","20"]]};
+      const m=OrderBookSyncManager.computeSnapshotMetrics(snap,1000,1000,1001);
+      if(!m.available || !m.strictLive || m.source!=="REST_ORDERBOOK_SNAPSHOT" || m.snapshotUpdateId!==80) throw new Error(JSON.stringify(m));
+      return "REST source";
+    });
+
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
   }
@@ -4101,7 +4129,7 @@ function mergeCurrentLiquidityMetrics() {
 }
 
 async function requestOrderBookSnapshot(symbol, wsRef = null) {
-  if (STATE.demo || symbol !== STATE.symbol || STATE.obSnapshotInFlight) return;
+  if (STATE.demo || symbol !== STATE.symbol || STATE.obSnapshotInFlight || (STATE.obState && STATE.obState.synced && !STATE.obState.gapDetected)) return;
   const reqId = STATE.reqId, token = ++STATE.obSnapshotRequestId;
   STATE.obSnapshotInFlight = true;
   let retry = false;
@@ -4129,7 +4157,7 @@ async function requestOrderBookSnapshot(symbol, wsRef = null) {
     if (retry && reqId === STATE.reqId && symbol === STATE.symbol && STATE.obSnapshotAttempts < 8) {
       STATE.obSnapshotAttempts++;
       const delay = Math.min(8000, 500 * Math.pow(2, STATE.obSnapshotAttempts - 1));
-      STATE.obSnapshotTimer = setTimeout(() => requestOrderBookSnapshot(symbol, wsRef), delay);
+      STATE.obSnapshotTimer = setTimeout(() => { STATE.obSnapshotTimer = null; requestOrderBookSnapshot(symbol, wsRef); }, delay);
     }
   }
 }
@@ -4207,7 +4235,13 @@ function connectCombinedWS(symbol) {
           return;
         }
         if (payload && payload.e === "depthUpdate" && STATE.obState && payload.s === STATE.symbol) {
+          const wasSynced = STATE.obState.synced;
           STATE.obState = OrderBookSyncManager.applyDepthUpdate(STATE.obState, payload, MarketDataEngine.nowMs());
+          if (!wasSynced && STATE.obState.synced) {
+            if (STATE.obSnapshotTimer) clearTimeout(STATE.obSnapshotTimer);
+            STATE.obSnapshotTimer = null;
+            STATE.obSnapshotAttempts = 0;
+          }
           STATE.liquidity = mergeCurrentLiquidityMetrics();
           if (STATE.obState.gapDetected) {
             STATE.liquidity = { available: false, synced: false, strictLive: true,
@@ -4240,6 +4274,8 @@ function connectCombinedWS(symbol) {
     ws.onclose = () => {
       if (STATE.ws !== ws) return; STATE.ws = null;
       if (STATE.liquidityFreshnessTimer) { clearInterval(STATE.liquidityFreshnessTimer); STATE.liquidityFreshnessTimer = null; }
+      if (STATE.obSnapshotTimer) { clearTimeout(STATE.obSnapshotTimer); STATE.obSnapshotTimer = null; }
+      STATE.obSnapshotRequestId++; STATE.obSnapshotInFlight = false;
       STATE.obState = OrderBookSyncManager.createState(symbol); STATE.liquidity = null; STATE.bookTicker = null;
       scheduleCurrentAnalysisRefresh();
       if (STATE.demo) { setWsLabel("DEMO"); return; }
