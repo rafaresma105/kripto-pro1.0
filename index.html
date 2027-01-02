@@ -2139,8 +2139,9 @@ const HistoricalLiquidityProvider = {
       spreadPct: round(estSpreadBps / 100, 4),
       bookDataAgeMs: 0,
       tickerAgeMs: 0,
-      depthToOrderRatio: 20,
-      estimatedImpactBps: round(Math.min(8, estSpreadBps * 0.5), 2),
+      // OHLCV ile gerçek order-book derinliği veya emir piyasa etkisi çıkarılamaz.
+      depthToOrderRatio: null,
+      estimatedImpactBps: null,
       source: "ESTIMATED_OHLCV",
       isEstimated: true
     };
@@ -2915,7 +2916,7 @@ const SignalDecisionEngine = {
       feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
       slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
       openPosition = null, livePrice = null, precomputedStructure = null,
-      isDemo = false, nowMs = null
+      isDemo = false, isBacktest = false, nowMs = null
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
     const ind = indicators || IndicatorEngine.computeAll(candles, symbol, tf, true, source);
@@ -2928,7 +2929,7 @@ const SignalDecisionEngine = {
     const trend = TrendEngine.evaluate(ind, i, structure);
     const momentum = MomentumEngine.evaluate(ind, i, structure);
     const volume = VolumeEngine.evaluate(ind, i, liquidity);
-    const enforcedLiqInput = (liquidity && !isDemo) ? { ...liquidity, strictLive: true } : liquidity;
+    const enforcedLiqInput = (liquidity && !isDemo && !isBacktest) ? { ...liquidity, strictLive: true } : liquidity;
     const decisionNowMs = isNum(nowMs) ? nowMs : MarketDataEngine.nowMs();
     const liqEval = LiquidityEngine.evaluate(symbol, enforcedLiqInput, null, decisionNowMs);
     const regimeObj = VolatilityRegimeEngine.evaluate(ind, i, trend, structure, liqEval);
@@ -3528,7 +3529,7 @@ const BacktestEngine = {
           mtfResult: mtfRes, btcResult: btcRes, liquidity: histLiq,
           openPosition: position ? { qty: position.qty, entryPrice: position.entryFill } : null,
           feeBps, slipBps, manualEquity: cash, livePrice: bar.close,
-          dailyLossPct, weeklyLossPct, openPositions, totalOpenRiskPct, isDemo, nowMs: bar.closeTime,
+          dailyLossPct, weeklyLossPct, openPositions, totalOpenRiskPct, isDemo, isBacktest: true, nowMs: bar.closeTime,
           precomputedStructure: MarketStructureEngine.analyzePrepared(mainStructurePrepared, i)
         });
         currentSplitDiagnostic.evaluatedBars++;
@@ -4132,6 +4133,15 @@ const SelfTestEngine = {
       const d=r.diagnostics && r.diagnostics.TEST;
       if(!r.ok || !d || d.evaluatedBars<=0 || !isNum(d.validDecisionBars) || !isNum(d.buySignals) || !isNum(d.strategyBuySignals) || !isNum(d.queuedEntries) || !isNum(d.executedEntries) || !d.gateFailures || !d.strategyFailures || !d.tradePlanFailures || !d.topStrategyFailure || !d.topTradePlanFailure) throw new Error(JSON.stringify(d));
       return `TEST bars=${d.evaluatedBars}, valid=${d.validDecisionBars}, BUY=${d.buySignals}, strategyBUY=${d.strategyBuySignals}, queued=${d.queuedEntries}, filled=${d.executedEntries}, top=${d.topGate}`;
+    });
+    test(236, "V10.4: OHLCV tarihsel likiditesi gerçek derinlik gibi sunulmaz", "estimated depth/impact=null", () => {
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",260), bar=b[259];
+      const estimated=HistoricalLiquidityProvider.getAtTime({symbol:"BTCUSDT",bar,barCloseTime:bar.closeTime,baseSpreadBps:2});
+      if(!estimated.isEstimated || estimated.source!=="ESTIMATED_OHLCV" || estimated.depthToOrderRatio!==null || estimated.estimatedImpactBps!==null) throw new Error(JSON.stringify(estimated));
+      const historical=LiquidityEngine.evaluate("BTCUSDT",estimated,null,bar.closeTime);
+      const falselyLive=LiquidityEngine.evaluate("BTCUSDT",{...estimated,strictLive:true},null,bar.closeTime);
+      if(!historical.ok || falselyLive.ok) throw new Error(JSON.stringify({historical,falselyLive}));
+      return "tarihsel tahmin spread ile sınırlı; strict-live reddedildi";
     });
     test(235, "V10.4: Net R:R hesaplaması gidiş-dönüş maliyetlerini içerir", "R=3, cost=0.32, netRR≈1.71", () => {
       const p=TradePlanEngine.build({entry:100,atr:2,structure:null,feeBps:10,slipBps:5,spreadBps:2,minNetRR:1.8});
