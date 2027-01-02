@@ -34,7 +34,7 @@ async function main() {
     window.fetch = (input, init) => {
       const url = typeof input === "string" ? input : input && input.url ? input.url : String(input);
       if (url.includes("/api/v3/time")) {
-        return Promise.resolve(new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200, headers: { "content-type": "application/json" } }));
+        return new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200, headers: { "content-type": "application/json" } })), 150));
       }
       if (/^https?:/i.test(url)) return Promise.reject(new Error("Deterministic browser smoke blocked external request: " + url));
       return nativeFetch(input, init);
