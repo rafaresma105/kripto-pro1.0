@@ -2793,7 +2793,7 @@ const SignalDecisionEngine = {
       dailyLossPct = null, weeklyLossPct = null, exchangeInfo = null,
       feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
       slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
-      openPosition = null, livePrice = null,
+      openPosition = null, livePrice = null, precomputedStructure = null,
       isDemo = false, nowMs = null
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
@@ -2803,7 +2803,7 @@ const SignalDecisionEngine = {
       return { engineVersion: ENGINE_VERSION, paramVersion: PARAM_VERSION, symbol, tf, isDemo, source, action: "WAIT", decision: "EKSİK VERİ", conditionLabel: "EKSİK VERİ — KARAR VERİLEMEZ", cssClass: "NA", validForDecision: false, qualityScore: null, score: null, provisionalScore: null };
     }
 
-    const structure = MarketStructureEngine.analyze(candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars, i);
+    const structure = precomputedStructure || MarketStructureEngine.analyze(candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars, i);
     const trend = TrendEngine.evaluate(ind, i, structure);
     const momentum = MomentumEngine.evaluate(ind, i, structure);
     const volume = VolumeEngine.evaluate(ind, i, liquidity);
@@ -3156,7 +3156,7 @@ const BacktestEngine = {
       feeBps = ANALYSIS_CONFIG.execution.defaultTakerFeeBps,
       slipBps = ANALYSIS_CONFIG.execution.defaultSlippageBps,
       spreadBps = 2,
-      isDemo = false, nowMs = null
+      isDemo = false, nowMs = null, _preparedMtf = null, _preparedBtc = null
     } = opts;
     const source = isDemo ? "DEMO" : "LIVE";
     const minBars = ANALYSIS_CONFIG.minimumCandles[tf] || 250;
@@ -3169,6 +3169,15 @@ const BacktestEngine = {
     const evalEndTs = candles[candles.length - 1].closeTime;
     const historicalWarnings = [];
     let historicalCoverageOk = true;
+    const preparedMtf = _preparedMtf || (mtfByTf ? MultiTimeframeEngine.prepareHistorical(mtfByTf, symbol, source) : null);
+    const btcSourceForRun = Array.isArray(btcCandles) ? btcCandles :
+      (symbol === "BTCUSDT" && mtfByTf && Array.isArray(mtfByTf["4h"]) ? mtfByTf["4h"] :
+        (symbol === "BTCUSDT" && tf === "4h" ? candles : null));
+    const asset4hSourceForRun = mtfByTf && Array.isArray(mtfByTf["4h"]) ? mtfByTf["4h"] :
+      (tf === "4h" ? candles : null);
+    const preparedBtc = _preparedBtc || (btcSourceForRun ? BTCContextEngine.prepareHistorical(
+      btcSourceForRun, asset4hSourceForRun || (symbol === "BTCUSDT" ? btcSourceForRun : null), "4h", symbol, source
+    ) : null);
 
     if (!mtfByTf) { historicalCoverageOk = false; historicalWarnings.push("MTF verisi yok."); }
     else {
@@ -3182,7 +3191,31 @@ const BacktestEngine = {
       }
     }
 
+    if (!preparedBtc) {
+      historicalCoverageOk = false;
+      historicalWarnings.push("BTC 4H geçmiş verisi eksik; piyasa bağlamı doğrulanamadı.");
+    } else {
+      const btcSeries = preparedBtc.btcCandles;
+      const btcStartIdx = BTCContextEngine._lastIndexAtOrBefore(btcSeries, evalStartTs);
+      const btcEndIdx = BTCContextEngine._lastIndexAtOrBefore(btcSeries, evalEndTs);
+      if (btcStartIdx + 1 < 205) {
+        historicalCoverageOk = false;
+        historicalWarnings.push("BTC 4H ısınma geçmişi yetersiz (evalStart öncesi en az 205 mum gerekli).");
+      }
+      if (btcEndIdx < 0 || btcSeries[btcEndIdx].closeTime < evalEndTs - TF_MS["4h"]) {
+        historicalCoverageOk = false;
+        historicalWarnings.push("BTC 4H geçmiş verisi test bitişini kapsamıyor.");
+      }
+      if (btcEndIdx >= 0 && (preparedBtc.gapPrefix[btcEndIdx] || 0) > 0) {
+        historicalCoverageOk = false;
+        historicalWarnings.push("BTC 4H geçmiş verisinde mum boşluğu var.");
+      }
+    }
+
     const ind = IndicatorEngine.computeAll(candles, symbol, tf, true, source);
+    const mainStructurePrepared = MarketStructureEngine.prepareHistorical(
+      candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars
+    );
     const feeRate = feeBps / 10000, slipRate = slipBps / 10000, halfSpread = (spreadBps / 10000) / 2;
     const t0 = evalStartTs, span = evalEndTs - evalStartTs;
     const trainEndTs = t0 + Math.floor(span * 0.60), valEndTs = t0 + Math.floor(span * 0.80);
@@ -3320,14 +3353,10 @@ const BacktestEngine = {
         });
         if (histLiq.isEstimated) estimatedLiquidityCount++; else realLiquidityCount++;
 
-        const mtfRes = mtfByTf ? MultiTimeframeEngine.evaluate(mtfByTf, bar.closeTime, symbol, source) : null;
-        const btcSrc = btcCandles || (mtfByTf && mtfByTf["4h"]) || (tf === "4h" ? candles.slice(0, i + 1) : null);
-        const asset4hSrc = (mtfByTf && mtfByTf["4h"]) || (tf === "4h" ? candles.slice(0, i + 1) : null);
-        const btcAtTime = Array.isArray(btcSrc) ? btcSrc.filter((c) => c && c.closeTime <= bar.closeTime) : null;
-        const asset4hAtTime = symbol === "BTCUSDT" ? btcAtTime :
-          (Array.isArray(asset4hSrc) ? asset4hSrc.filter((c) => c && c.closeTime <= bar.closeTime) : null);
-        const btcRes = btcAtTime && asset4hAtTime
-          ? BTCContextEngine.evaluate(btcAtTime, asset4hAtTime, "4h", bar.closeTime, symbol, source) : null;
+        const mtfRes = preparedMtf
+          ? MultiTimeframeEngine.evaluatePrepared(preparedMtf, bar.closeTime, symbol, source)
+          : null;
+        const btcRes = preparedBtc ? BTCContextEngine.evaluatePrepared(preparedBtc, bar.closeTime) : null;
         const markedEquityForRisk = cash + (position ? position.qty * bar.close : 0);
         const dailyLossPct = dayStartEquity > 0 ? Math.max(0, (dayStartEquity - markedEquityForRisk) / dayStartEquity * 100) : 0;
         const weeklyLossPct = weekStartEquity > 0 ? Math.max(0, (weekStartEquity - markedEquityForRisk) / weekStartEquity * 100) : 0;
@@ -3338,7 +3367,8 @@ const BacktestEngine = {
           mtfResult: mtfRes, btcResult: btcRes, liquidity: histLiq,
           openPosition: position ? { qty: position.qty, entryPrice: position.entryFill } : null,
           feeBps, slipBps, manualEquity: cash, livePrice: bar.close,
-          dailyLossPct, weeklyLossPct, openPositions, totalOpenRiskPct, isDemo, nowMs: bar.closeTime
+          dailyLossPct, weeklyLossPct, openPositions, totalOpenRiskPct, isDemo, nowMs: bar.closeTime,
+          precomputedStructure: MarketStructureEngine.analyzePrepared(mainStructurePrepared, i)
         });
         if (!position && ev.validForDecision && ev.action === "BUY" && ev.tradePlan.valid) {
           pendingOrder = {
