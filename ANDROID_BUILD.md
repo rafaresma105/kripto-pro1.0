@@ -21,6 +21,6 @@ The debug APK is written to:
 
 ## GitHub Actions build
 
-Run **Android Debug APK** from the repository Actions tab. On success, download the `kripto-pro-debug-apk` artifact. This is a debug-signed APK for device testing, not a Play Store release package.
+Run **Engine Self Tests** from the repository Actions tab (or push a web-app change to the development branch). The Android job starts only after engine, real Binance data, and browser UI tests pass. On success, download the `kripto-pro-debug-apk` artifact from that workflow run. This is a debug-signed APK for device testing, not a Play Store release package.
 
 The APK includes the static web app and PWA assets. Market data still comes from Binance public Spot endpoints; internet access is required for live market data. No private Binance API keys are used.
