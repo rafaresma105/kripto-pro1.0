@@ -4134,6 +4134,13 @@ const SelfTestEngine = {
       if(!r.ok || !d || d.evaluatedBars<=0 || !isNum(d.validDecisionBars) || !isNum(d.buySignals) || !isNum(d.strategyBuySignals) || !isNum(d.queuedEntries) || !isNum(d.executedEntries) || !d.gateFailures || !d.strategyFailures || !d.tradePlanFailures || !d.topStrategyFailure || !d.topTradePlanFailure) throw new Error(JSON.stringify(d));
       return `TEST bars=${d.evaluatedBars}, valid=${d.validDecisionBars}, BUY=${d.buySignals}, strategyBUY=${d.strategyBuySignals}, queued=${d.queuedEntries}, filled=${d.executedEntries}, top=${d.topGate}`;
     });
+    test(234, "V10.4: Kısa geçmiş rolling OOS üretmez", "windows=0", () => {
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",620);
+      const w=BacktestEngine.runWalkForward({symbol:"BTCUSDT",tf:"1h",rawCandles:b,isDemo:true});
+      if(!Array.isArray(w) || w.length!==0) throw new Error(`Beklenmeyen pencere: ${w.length}`);
+      return "yetersiz geçmişte OOS raporu yok";
+    });
+
     test(235, "V10.4: Net R:R hesaplaması gidiş-dönüş maliyetlerini içerir", "R=3, cost=0.32, netRR≈1.71", () => {
       const p=TradePlanEngine.build({entry:100,atr:2,structure:null,feeBps:10,slipBps:5,spreadBps:2,minNetRR:1.8});
       const expected=(6-0.32)/(3+0.32);
@@ -4151,13 +4158,6 @@ const SelfTestEngine = {
       if(!historical.ok || falselyLive.ok || !backtestDecision.liquidity.ok || liveDecision.liquidity.ok) throw new Error(JSON.stringify({historical,falselyLive,backtest:backtestDecision.liquidity,live:liveDecision.liquidity}));
       return "backtest tahmini likiditeyi kullanır; canlı kapı strict kalır";
     });
-    test(234, "V10.4: Kısa geçmiş rolling OOS üretmez", "windows=0", () => {
-      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",620);
-      const w=BacktestEngine.runWalkForward({symbol:"BTCUSDT",tf:"1h",rawCandles:b,isDemo:true});
-      if(!Array.isArray(w) || w.length!==0) throw new Error(`Beklenmeyen pencere: ${w.length}`);
-      return "yetersiz geçmişte OOS raporu yok";
-    });
-
     const passed = out.filter((t) => t.status === "PASS").length;
     return { total: out.length, passed, failed: out.length - passed, tests: out };
   }
