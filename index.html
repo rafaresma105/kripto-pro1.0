@@ -2270,6 +2270,114 @@ const StrategyEngine = {
    ============================================================================ */
 const MultiTimeframeEngine = {
   MIN_BARS: ANALYSIS_CONFIG.minimumCandles["1h"],
+
+  prepareHistorical(mtfCandlesByTf, symbol = "SYM", source = "LIVE") {
+    const prepared = { symbol, source, series: {} };
+    for (const tf of TF_LIST) {
+      const raw = mtfCandlesByTf && mtfCandlesByTf[tf];
+      if (!Array.isArray(raw) || !raw.length) {
+        prepared.series[tf] = { candles:[], ind:null, structure:null, gapPrefix:[], valid:false };
+        continue;
+      }
+      const val = DataValidationEngine.validate(raw, tf, { nowMs:Number.MAX_SAFE_INTEGER, checkStale:false });
+      const candles = val.candles;
+      const ind = candles.length ? IndicatorEngine.computeAll(candles, symbol, tf, true, source) : null;
+      const structure = ind ? MarketStructureEngine.prepareHistorical(
+        candles, ind.atr14, ANALYSIS_CONFIG.indicators.swingLeftBars, ANALYSIS_CONFIG.indicators.swingRightBars
+      ) : null;
+      const gapPrefix = new Uint32Array(candles.length);
+      for (let i=0;i<candles.length;i++) {
+        const hasGap = i>0 && candles[i].openTime-candles[i-1].openTime > (TF_MS[tf] || 0)*1.05;
+        gapPrefix[i]=(i ? gapPrefix[i-1] : 0)+(hasGap ? 1 : 0);
+      }
+      prepared.series[tf]={ candles, ind, structure, gapPrefix, valid:val.valid };
+    }
+    return prepared;
+  },
+
+  _lastIndexAtOrBefore(candles, cutoff) {
+    if (!Array.isArray(candles) || !candles.length) return -1;
+    if (!isNum(cutoff)) return candles.length-1;
+    let lo=0, hi=candles.length;
+    while(lo<hi) {
+      const mid=(lo+hi)>>1;
+      if(candles[mid].closeTime<=cutoff) lo=mid+1;
+      else hi=mid;
+    }
+    return lo-1;
+  },
+
+  evaluatePrepared(prepared, refCutoffMs, symbol = "SYM", source = "LIVE") {
+    const details={}, availList=[], missList=[], scores=[];
+    for(const tf of TF_LIST) {
+      const minB=ANALYSIS_CONFIG.minimumCandles[tf] || 250;
+      const entry=prepared && prepared.series ? prepared.series[tf] : null;
+      const raw=entry && entry.candles;
+      const idx=this._lastIndexAtOrBefore(raw,refCutoffMs);
+      const gapCount=idx>=0 && entry && entry.gapPrefix ? entry.gapPrefix[idx] : 0;
+      if(!entry || !entry.valid || idx+1<minB || gapCount>0 || !entry.ind || !entry.structure) {
+        missList.push(tf);
+        details[tf]={available:false,role:TF_ROLES[tf],reason:gapCount>0 ? "Boşluk ("+gapCount+")" : "Yetersiz mum ("+Math.max(0,idx+1)+"/"+minB+")",barCount:Math.max(0,idx+1),requiredBars:minB};
+        continue;
+      }
+      const ind=entry.ind, candles=entry.candles, last=idx, bar=candles[last];
+      const st=MarketStructureEngine.analyzePrepared(entry.structure,last);
+      const tr=TrendEngine.evaluate(ind,last,st);
+      const mo=MomentumEngine.evaluate(ind,last,st);
+      if(!tr.available || !mo.available) {
+        missList.push(tf);
+        details[tf]={available:false,role:TF_ROLES[tf],reason:"Trend/Mom zorunlu gösterge eksik",barCount:last+1,requiredBars:minB};
+        continue;
+      }
+      const e20=ind.ema20[last], e50=ind.ema50[last], e200=ind.ema200[last];
+      const prevE200=last>=10 ? ind.ema200[last-10] : null;
+      const ema200Slope=isNum(e200) && isNum(prevE200) ? e200-prevE200 : null;
+      const adx=ind.adx14.adx[last], macdHist=ind.macd.hist[last];
+      const macroBull=isNum(e200) && isNum(e50) && bar.close>e200 && e50>e200 && (!isNum(ema200Slope) || ema200Slope>=0);
+      const strongBear=isNum(e200) && bar.close<e200 && isNum(adx) && adx>=ANALYSIS_CONFIG.regime.strongTrendAdx && e20<e50;
+      const entryConfirmed=bar.close>bar.open && isNum(e20) && bar.close>=e20;
+      const tfScore=round(tr.score*0.60+mo.score*0.40,1);
+      availList.push(tf); scores.push(tfScore);
+      details[tf]={
+        available:true,role:TF_ROLES[tf],score:tfScore,barCount:last+1,requiredBars:minB,
+        lastCloseTime:bar.closeTime,close:bar.close,ema20:e20,ema50:e50,ema200:e200,ema200Slope,
+        adx,macdHist,rsi:ind.rsi14[last],prevRsi:last>0 ? ind.rsi14[last-1] : null,
+        rvol:ind.rvol20[last],prevMacdHist:last>0 ? ind.macd.hist[last-1] : null,
+        atr:ind.atr14[last],open:bar.open,
+        bbLower:ind.bb.lower[last],prevBbLower:last>0 ? ind.bb.lower[last-1] : null,
+        bbUpper:ind.bb.upper[last],prevClose:last>0 ? candles[last-1].close : null,
+        macroBull,strongBear,entryConfirmed,trendScore:tr.score,momentumScore:mo.score,
+        structure:st.state,direction:tfScore>=60 ? "Yukarı" : tfScore<=40 ? "Aşağı" : "Karışık"
+      };
+    }
+    const complete=availList.length===TF_LIST.length;
+    const mw=ANALYSIS_CONFIG.mtfWeights || {"1d":0.35,"4h":0.30,"1h":0.20,"15m":0.15};
+    let wSum=0,wTot=0;
+    for(const tf of availList){const wt=mw[tf] || 0.25;wSum+=details[tf].score*wt;wTot+=wt;}
+    const avg=complete && wTot>0 ? round(wSum/wTot,1) : null;
+    const d1Bear=Boolean(details["1d"] && details["1d"].available && (details["1d"].strongBear || details["1d"].trendScore<=38));
+    const h4Bear=Boolean(details["4h"] && details["4h"].available && (details["4h"].strongBear || details["4h"].trendScore<=38));
+    const d1Bull=Boolean(details["1d"] && details["1d"].available && (details["1d"].macroBull || details["1d"].trendScore>=62));
+    const h4Bull=Boolean(details["4h"] && details["4h"].available && details["4h"].trendScore>=62);
+    const h1Bull=Boolean(details["1h"] && details["1h"].available && details["1h"].trendScore>=60);
+    const h1Bear=Boolean(details["1h"] && details["1h"].available && details["1h"].trendScore<=40);
+    const criticalConflict=Boolean((d1Bear&&(h4Bull||h1Bull))||(h4Bear&&h1Bull)||(d1Bull&&h4Bear)||(h4Bull&&h1Bear));
+    const bull=scores.filter((v)=>v>=60).length, bear=scores.filter((v)=>v<=40).length;
+    const counterTrendRisk=Boolean(details["1d"]&&details["1d"].available&&details["1d"].strongBear&&details["15m"]&&details["15m"].available&&details["15m"].score>=55);
+    return {
+      available:complete,complete,score:avg,requiredIndicators:TF_LIST.slice(),
+      availableIndicators:availList,missingIndicators:missList,
+      componentCoverage:round(availList.length/TF_LIST.length,2),weight:ANALYSIS_CONFIG.scoreWeights.multiTimeframe,
+      hasConflict:bull>0&&bear>0,criticalConflict,counterTrendRisk,
+      availableCount:availList.length,totalCount:4,
+      alignment:!complete ? "EKSİK" : bull>=3 ? "Yukarı Uyum" : bear>=3 ? "Aşağı Uyum" : "Karışık",
+      details,positives:complete&&bull>=3 ? ["4/4 TF hazır; "+bull+"/4 yukarı uyum."] : [],
+      negatives:complete&&bear>=3 ? ["4/4 TF hazır; "+bear+"/4 aşağı uyum."] : [],
+      notes:!complete ? ["MTF eksik ("+availList.length+"/4): "+missList.join(", ")+"."] :
+        (counterTrendRisk ? ["Güçlü günlük düşüş trendinde 15M yükseliş AL sinyali olarak engellendi."] : [])
+    };
+  },
+
   evaluate(mtfCandlesByTf, refCutoffMs, symbol = "SYM", source = "LIVE") {
     const details = {}, availList = [], missList = [], scores = [];
     for (const tf of TF_LIST) {
