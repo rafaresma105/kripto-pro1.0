@@ -2472,6 +2472,129 @@ const BTCContextEngine = {
     if (c <= -0.3) return "Orta negatif korelasyon";
     return "Zayıf ilişki";
   },
+
+  prepareHistorical(btcCandles, assetCandles, tf = "4h", assetSymbol = "SYM", source = "LIVE") {
+    const isSelf=assetSymbol==="BTCUSDT";
+    const expectedStep=TF_MS[tf] || TF_MS["4h"];
+    const btcVal=DataValidationEngine.validate(Array.isArray(btcCandles) ? btcCandles : [],tf,{nowMs:Number.MAX_SAFE_INTEGER,checkStale:false});
+    const assetVal=DataValidationEngine.validate(Array.isArray(assetCandles) ? assetCandles : [],tf,{nowMs:Number.MAX_SAFE_INTEGER,checkStale:false});
+    const btcSeries=btcVal.candles, assetSeries=assetVal.candles;
+    const hasIntervalMismatch=btcSeries.length>=2 && (() => {
+      let mismatchCount=0;
+      const sampleEnd=Math.min(btcSeries.length,25);
+      for(let k=1;k<sampleEnd;k++){
+        const diff=btcSeries[k].openTime-btcSeries[k-1].openTime;
+        if(Math.abs(diff-expectedStep)>expectedStep*0.15) mismatchCount++;
+      }
+      return mismatchCount>2;
+    })();
+    const ind=btcSeries.length ? IndicatorEngine.computeAll(btcSeries,"BTCUSDT",tf,true,source) : null;
+    const structure=ind ? MarketStructureEngine.prepareHistorical(
+      btcSeries,ind.atr14,ANALYSIS_CONFIG.indicators.swingLeftBars,ANALYSIS_CONFIG.indicators.swingRightBars
+    ) : null;
+    const gapPrefix=new Uint32Array(btcSeries.length);
+    for(let i=0;i<btcSeries.length;i++){
+      const gap=i>0 && btcSeries[i].openTime-btcSeries[i-1].openTime>expectedStep*1.05;
+      gapPrefix[i]=(i ? gapPrefix[i-1] : 0)+(gap ? 1 : 0);
+    }
+    const btcReturns=new Map();
+    for(let i=1;i<btcSeries.length;i++){
+      if(btcSeries[i-1].close>0) btcReturns.set(btcSeries[i].closeTime,btcSeries[i].close/btcSeries[i-1].close-1);
+    }
+    const pairs=[];
+    if(!isSelf && assetSeries.length>=2){
+      for(let i=1;i<assetSeries.length;i++){
+        const closeTime=assetSeries[i].closeTime, prev=assetSeries[i-1].close;
+        if(prev>0 && btcReturns.has(closeTime)) pairs.push({time:closeTime,asset:assetSeries[i].close/prev-1,btc:btcReturns.get(closeTime)});
+      }
+    }
+    return {
+      isSelf,tf,assetSymbol,source,expectedStep,hasIntervalMismatch,
+      btcCandles:btcSeries,assetCandles:assetSeries,ind,structure,gapPrefix,
+      btcValid:btcVal.valid,btcHasGaps:btcVal.hasGaps,assetLength:assetSeries.length,pairs
+    };
+  },
+
+  _lastIndexAtOrBefore(candles, cutoff) {
+    if(!Array.isArray(candles) || !candles.length) return -1;
+    if(!isNum(cutoff)) return candles.length-1;
+    let lo=0,hi=candles.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(candles[mid].closeTime<=cutoff) lo=mid+1;
+      else hi=mid;
+    }
+    return lo-1;
+  },
+
+  evaluatePrepared(prepared, refCutoffMs) {
+    const isSelf=Boolean(prepared && prepared.isSelf), tf=prepared ? prepared.tf : "4h";
+    const weight=ANALYSIS_CONFIG.scoreWeights.btcContext;
+    if(!prepared || prepared.hasIntervalMismatch){
+      return {
+        available:false,inDirectionalScore:true,weight,isSelf,tf,score:null,correlation:null,
+        correlationLabel:"UNKNOWN",sampleCount:0,
+        btcTrend:prepared && prepared.hasIntervalMismatch ? "WRONG_TIMEFRAME" : "UNKNOWN",
+        blockingAltcoinBuy:!isSelf,
+        blockReason:prepared && prepared.hasIntervalMismatch ? "BTC mum aralığı beklenen "+tf+" zaman dilimiyle eşleşmiyor." : "BTC verisi eksik.",
+        disclaimer:this.DISCLAIMER
+      };
+    }
+    const btc=prepared.btcCandles, bi=this._lastIndexAtOrBefore(btc,refCutoffMs);
+    if(!prepared.btcValid || bi+1<205){
+      return {
+        available:false,inDirectionalScore:true,weight,isSelf,tf,score:null,correlation:null,
+        correlationLabel:"UNKNOWN",sampleCount:0,btcTrend:"UNKNOWN",
+        blockingAltcoinBuy:!isSelf,blockReason:"BTC verisi eksik veya yetersiz.",disclaimer:this.DISCLAIMER
+      };
+    }
+    if((prepared.gapPrefix[bi] || 0)>0){
+      return {
+        available:false,inDirectionalScore:true,weight,isSelf,tf,score:null,correlation:null,
+        correlationLabel:"UNKNOWN",sampleCount:0,btcTrend:"UNKNOWN",
+        blockingAltcoinBuy:false,blockReason:null,disclaimer:this.DISCLAIMER
+      };
+    }
+    const ind=prepared.ind, bar=btc[bi], bs=MarketStructureEngine.analyzePrepared(prepared.structure,bi);
+    const bTr=TrendEngine.evaluate(ind,bi,bs), bMo=MomentumEngine.evaluate(ind,bi,bs);
+    const bReg=VolatilityRegimeEngine.evaluate(ind,bi,bTr,bs,null);
+    let corr=null,sampleCount=0;
+    if(isSelf){
+      corr=1.0;sampleCount=Math.min(100,bi);
+    } else if(prepared.assetLength>=101){
+      const pairs=prepared.pairs;
+      let lo=0,hi=pairs.length;
+      while(lo<hi){
+        const mid=(lo+hi)>>1;
+        if(pairs[mid].time<=refCutoffMs) lo=mid+1;
+        else hi=mid;
+      }
+      const count=lo;
+      if(count>=100){
+        const tail=pairs.slice(count-100,count);
+        corr=round(pearsonCorr(tail.map((p)=>p.asset),tail.map((p)=>p.btc)),3);
+        sampleCount=100;
+      } else sampleCount=count;
+    }
+    const ema200=ind.ema200[bi], adx=ind.adx14.adx[bi];
+    const strongDowntrend=isNum(ema200) && bar.close<ema200 && isNum(adx) && adx>ANALYSIS_CONFIG.regime.strongTrendAdx && (ind.ema20[bi]<ind.ema50[bi] || bs.state==="ASAGI_YAPI");
+    const extremeVol=bReg.volatilityState==="EXTREME";
+    const blockingAltcoinBuy=!isSelf && (strongDowntrend || extremeVol);
+    const blockReason=!isSelf
+      ? (strongDowntrend ? "BTC 4H EMA200 altında ve ADX > 25 (güçlü düşüş trendi)." : extremeVol ? "BTC ekstrem volatilite (>95. yüzdelik)." : null)
+      : null;
+    const sc=isNum(bTr.score) && isNum(bMo.score) ? clamp(round(bTr.score*0.65+bMo.score*0.35,1),0,100) : null;
+    return {
+      available:isNum(sc),inDirectionalScore:true,weight,isSelf,tf,score:sc,
+      ema20:ind.ema20[bi],ema50:ind.ema50[bi],ema200,adx,atrPercentile:bReg.percentile,
+      structure:bs.state,strongDowntrend,extremeVolatility:extremeVol,blockingAltcoinBuy,blockReason,
+      correlation:corr,correlationLabel:isSelf ? "Özdeş (kendisiyle)" : this.classifyCorrelation(corr),
+      sampleCount,
+      btcTrend:strongDowntrend ? "Güçlü Aşağı" : isNum(bTr.score) ? (bTr.score>=62 ? "Yukarı" : bTr.score<=38 ? "Aşağı" : "Yatay") : "UNKNOWN",
+      disclaimer:this.DISCLAIMER
+    };
+  },
+
   evaluate(btcCandles, assetCandles, tf = "4h", refCutoffMs = null, assetSymbol = "SYM", source = "LIVE") {
     const isSelf = assetSymbol === "BTCUSDT";
     const expectedStep = TF_MS[tf] || TF_MS["4h"];
