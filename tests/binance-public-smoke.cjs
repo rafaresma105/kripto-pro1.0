@@ -1,0 +1,111 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const root = path.resolve(__dirname, "..");
+const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+const scriptStart = html.indexOf("<script>");
+const scriptEnd = html.indexOf("</script>", scriptStart);
+assert.ok(scriptStart >= 0 && scriptEnd > scriptStart, "index.html motor script alanı bulunamadı");
+const shim = { exports: {} };
+new Function("module", html.slice(scriptStart + 8, scriptEnd))(shim);
+const api = shim.exports;
+
+const BASES = ["https://api.binance.com/api/v3", "https://data-api.binance.vision/api/v3"];
+const usedHosts = new Set();
+async function getJson(pathname) {
+  const errors = [];
+  for (const base of BASES) {
+    try {
+      const response = await fetch(base + pathname, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      if (data && !Array.isArray(data) && data.code !== undefined && data.msg) throw new Error("Binance API " + data.code + ": " + data.msg);
+      usedHosts.add(base);
+      return data;
+    } catch (error) { errors.push(base + " -> " + (error && error.message ? error.message : String(error))); }
+  }
+  throw new Error(pathname + " başarısız: " + errors.join(" | "));
+}
+
+async function main() {
+  const server = await getJson("/time");
+  assert.ok(Number.isFinite(server.serverTime), "Binance serverTime geçersiz");
+
+  const info = await getJson("/exchangeInfo?symbol=BTCUSDT");
+  const meta = Array.isArray(info.symbols) ? info.symbols.find((item) => item.symbol === "BTCUSDT") : null;
+  assert.ok(meta && meta.status === "TRADING", "BTCUSDT Spot işlem sembolü bulunamadı");
+  const priceFilter = meta.filters.find((filter) => filter.filterType === "PRICE_FILTER");
+  const lotFilter = meta.filters.find((filter) => filter.filterType === "LOT_SIZE");
+  assert.ok(priceFilter && Number(priceFilter.tickSize) > 0, "BTCUSDT tickSize eksik");
+  assert.ok(lotFilter && Number(lotFilter.stepSize) > 0, "BTCUSDT stepSize eksik");
+
+  const rawKlines = await getJson("/klines?symbol=BTCUSDT&interval=1h&limit=300");
+  assert.ok(Array.isArray(rawKlines) && rawKlines.length >= 250, "Yetersiz gerçek 1H mum verisi");
+  const candles = rawKlines.map((row) => api.MarketDataEngine.parseKline(row));
+  const validation = api.DataValidationEngine.validate(candles, "1h", { nowMs: Date.now(), checkStale: false });
+  assert.ok(validation.valid && validation.closedCount >= 250, "Gerçek Binance 1H mum doğrulaması başarısız: " + JSON.stringify(validation.errors));
+
+  const depth = await getJson("/depth?symbol=BTCUSDT&limit=1000");
+  assert.ok(Number.isFinite(depth.lastUpdateId) && depth.bids.length > 0 && depth.asks.length > 0, "REST order-book snapshot eksik");
+  const bookTicker = await getJson("/ticker/bookTicker?symbol=BTCUSDT");
+  const bid = Number(bookTicker.bidPrice), ask = Number(bookTicker.askPrice);
+  assert.ok(bookTicker.symbol === "BTCUSDT" && bid > 0 && ask > bid, "Book ticker fiyatları geçersiz");
+  const spreadBps = ((ask - bid) / ((ask + bid) / 2)) * 10000;
+
+  const wsResult = await syncLiveDepth();
+  console.log("Binance public REST: OK; hosts=" + Array.from(usedHosts).join(",") + "; 1H closed=" + validation.closedCount + "; tickSize=" + priceFilter.tickSize + "; spreadBps=" + spreadBps.toFixed(3));
+  console.log("Binance public WebSocket depth: SYNCED; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
+}
+
+function syncLiveDepth() {
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocket !== "function") return reject(new Error("Node.js WebSocket API mevcut değil"));
+    const ws = new WebSocket("wss://stream.binance.com:9443/stream?streams=btcusdt@depth@100ms");
+    const manager = api.OrderBookSyncManager;
+    let state = manager.createState("BTCUSDT");
+    let events = 0, lastSnapshotEvent = 0, snapshotInFlight = false, settled = false;
+    const deadline = setTimeout(() => finish(false, new Error("Depth WebSocket 15 saniyede senkronize olamadı")), 15000);
+    function finish(ok, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      try { ws.close(); } catch (_) {}
+      if (ok) resolve(value); else reject(value);
+    }
+    function checkSynced() {
+      if (!state.synced) return;
+      const metrics = manager.computeMetrics(state, 1000, Date.now());
+      if (metrics.available && metrics.synced && metrics.strictLive) finish(true, { events, lastUpdateId: state.lastUpdateId, metrics });
+    }
+    async function refreshSnapshot() {
+      if (snapshotInFlight || settled) return;
+      snapshotInFlight = true;
+      try {
+        const snapshot = await getJson("/depth?symbol=BTCUSDT&limit=1000");
+        state = manager.applySnapshot(state, { ...snapshot, symbol: "BTCUSDT" }, Date.now());
+        lastSnapshotEvent = events;
+        checkSynced();
+      } catch (error) { finish(false, error); }
+      finally { snapshotInFlight = false; }
+    }
+    ws.addEventListener("message", (message) => {
+      if (settled) return;
+      let payload;
+      try { payload = JSON.parse(String(message.data)); } catch (_) { return; }
+      const event = payload && payload.data ? payload.data : payload;
+      if (!event || event.e !== "depthUpdate" || !Number.isFinite(event.U) || !Number.isFinite(event.u)) return;
+      events++;
+      if (state.synced || state.snapshotReady) state = manager.applyDepthUpdate(state, event, Date.now());
+      else state = manager.bufferEvent(state, event);
+      checkSynced();
+      if (!state.synced && events - lastSnapshotEvent >= 3 && !snapshotInFlight) refreshSnapshot();
+    });
+    ws.addEventListener("error", () => finish(false, new Error("Binance WebSocket bağlantı hatası")));
+    ws.addEventListener("close", (event) => {
+      if (!settled) finish(false, new Error("Binance WebSocket kapandı: " + event.code + " " + event.reason));
+    });
+  });
+}
+
+main().catch((error) => { console.error("Binance public smoke test başarısız:", error && error.stack ? error.stack : error); process.exitCode = 1; });
