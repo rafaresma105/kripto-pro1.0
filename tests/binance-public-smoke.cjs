@@ -58,14 +58,28 @@ async function main() {
   console.log("Binance public WebSocket depth: SYNCED; events=" + wsResult.events + "; lastUpdateId=" + wsResult.lastUpdateId + "; spreadBps=" + wsResult.metrics.spreadBps + "; depthRatio=" + wsResult.metrics.depthToOrderRatio);
 }
 
-function syncLiveDepth() {
+async function syncLiveDepth() {
+  if (typeof WebSocket !== "function") throw new Error("Node.js WebSocket API mevcut değil");
+  const endpoints = ["wss://stream.binance.com:443", "wss://stream.binance.com:9443", "wss://data-stream.binance.vision"];
+  const failures = [];
+  for (const endpoint of endpoints) {
+    try {
+      const result = await syncDepthAt(endpoint);
+      return { ...result, endpoint };
+    } catch (error) {
+      failures.push(endpoint + " -> " + (error && error.message ? error.message : String(error)));
+    }
+  }
+  throw new Error("Tüm Binance market-data WebSocket uçları başarısız: " + failures.join(" | "));
+}
+
+function syncDepthAt(endpoint) {
   return new Promise((resolve, reject) => {
-    if (typeof WebSocket !== "function") return reject(new Error("Node.js WebSocket API mevcut değil"));
-    const ws = new WebSocket("wss://stream.binance.com:9443/stream?streams=btcusdt@depth@100ms");
+    const ws = new WebSocket(endpoint + "/stream?streams=btcusdt@depth@100ms");
     const manager = api.OrderBookSyncManager;
     let state = manager.createState("BTCUSDT");
     let events = 0, lastSnapshotEvent = 0, snapshotInFlight = false, settled = false;
-    const deadline = setTimeout(() => finish(false, new Error("Depth WebSocket 15 saniyede senkronize olamadı")), 15000);
+    const deadline = setTimeout(() => finish(false, new Error(endpoint + " üzerinden depth 10 saniyede senkronize olamadı")), 10000);
     function finish(ok, value) {
       if (settled) return;
       settled = true;
