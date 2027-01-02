@@ -65,8 +65,8 @@ async function runRealHistoricalBacktest() {
   const engine = api.MarketDataEngine;
   const symbol = "BTCUSDT", mainTf = "1h";
   const fetcher = (path) => getJson(path);
-  const mainResult = await engine.getKlinesBackward(symbol, mainTf, 1500, null, fetcher);
-  assert.ok(mainResult.candles.length >= 1200 && !mainResult.hitPageLimit, "Gerçek 1H backtest geçmişi eksik: " + mainResult.candles.length);
+  const mainResult = await engine.getKlinesBackward(symbol, mainTf, 4500, null, fetcher);
+  assert.ok(mainResult.candles.length >= 4000 && !mainResult.hitPageLimit, "Gerçek 1H backtest geçmişi eksik: " + mainResult.candles.length);
   const mainCandles = mainResult.candles;
   const cfg = api.ANALYSIS_CONFIG.backtest;
   const warmupBars = Math.max(cfg.minWarmupBars || 520, api.ANALYSIS_CONFIG.minimumCandles[mainTf] || 250);
@@ -128,8 +128,8 @@ async function runRealHistoricalBacktest() {
   }
   const altResults = [];
   for (const altSymbol of ["ETHUSDT", "SOLUSDT"]) {
-    const altMainResult = await engine.getKlinesBackward(altSymbol, mainTf, 1500, null, fetcher);
-    assert.ok(altMainResult.candles.length >= 1200 && !altMainResult.hitPageLimit, altSymbol + " 1H geçmişi eksik.");
+    const altMainResult = await engine.getKlinesBackward(altSymbol, mainTf, 4500, null, fetcher);
+    assert.ok(altMainResult.candles.length >= 4000 && !altMainResult.hitPageLimit, altSymbol + " 1H geçmişi eksik.");
     const altMain = altMainResult.candles;
     const altEvalStart = altMain[warmupBars].openTime;
     const altEndTs = altMain[altMain.length - 1].closeTime;
