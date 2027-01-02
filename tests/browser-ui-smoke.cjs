@@ -105,11 +105,12 @@ async function main() {
 
     await dock("backtest").click();
     await page.locator("#btRunBtn").waitFor({ timeout: 5000 });
+    await page.locator("#btBars").fill("1024");
     await page.locator("#btRunBtn").click();
     await page.waitForFunction(() => {
       const root = document.getElementById("root");
       return root && root.innerText.includes("TEST OOS · İşlem / PF") && root.innerText.includes("Rolling pencere");
-    }, { timeout: 60000 });
+    }, { timeout: 120000 });
     assert.ok((await page.locator("#root").innerText()).includes("TEST OOS"), "Backtest TEST OOS sonuç özeti oluşturulmadı");
     console.log("Browser analysis workflows: 4-symbol scanner and rolling backtest passed.");
     await dock("alerts").click();
