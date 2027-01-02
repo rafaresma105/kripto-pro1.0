@@ -26,3 +26,5 @@ jobs:
           package-manager-cache: false
       - name: Run engine and rolling backtest tests
         run: node tests/engine-selftest.cjs
+      - name: Verify Binance public Spot REST and depth WebSocket
+        run: node tests/binance-public-smoke.cjs
