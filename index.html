@@ -609,6 +609,13 @@ const BINANCE_BASES = [
   "https://data-api.binance.vision/api/v3"
 ];
 
+// Spot piyasa verisi için resmi WebSocket uçları: 443, 9443 ve market-data-only alternatif.
+const BINANCE_WS_BASES = [
+  "wss://stream.binance.com:443",
+  "wss://stream.binance.com:9443",
+  "wss://data-stream.binance.vision"
+];
+
 /* ----------------------------- Yardımcılar -------------------------------- */
 function isNum(x) { return typeof x === "number" && Number.isFinite(x); }
 function clamp(x, lo, hi) { return Math.max(lo, Math.min(hi, x)); }
@@ -4203,7 +4210,7 @@ const STATE = {
   watchlist: JSON.parse(localStorage.getItem("kp_watch_v4") || '["BTCUSDT","ETHUSDT","SOLUSDT"]'),
   watchlistResults: [], alerts: JSON.parse(localStorage.getItem("kp_alerts_v4") || "[]"),
   scanResults: [], btResult: null, selfTestReport: null,
-  ws: null, wsStatus: "KAPALI", wsAttempts: 0, wsTimer: null, restPollTimer: null,
+  ws: null, wsStatus: "KAPALI", wsAttempts: 0, wsEndpoint: null, wsTimer: null, restPollTimer: null,
   obSnapshotInFlight: false, obSnapshotRequestId: 0, obSnapshotAttempts: 0, obSnapshotTimer: null,
   liquidityFreshnessTimer: null, analysisRefreshTimer: null,
   theme: localStorage.getItem("kp_theme") || "dark"
@@ -4323,7 +4330,9 @@ function connectCombinedWS(symbol) {
   streams.push(`${symbol.toLowerCase()}@depth@100ms`);
   streams.push(`${symbol.toLowerCase()}@bookTicker`);
   try {
-    const ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${streams.join("/")}`);
+    const wsBase = BINANCE_WS_BASES[STATE.wsAttempts % BINANCE_WS_BASES.length];
+    const ws = new WebSocket(`${wsBase}/stream?streams=${streams.join("/")}`);
+    STATE.wsEndpoint = wsBase;
     STATE.ws = ws;
     ws.onopen = () => {
       STATE.wsAttempts = 0; stopRestPolling(); setWsLabel("CANLI"); setBanner("wsBanner", "", false);
