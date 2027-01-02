@@ -3440,7 +3440,6 @@ const BacktestEngine = {
     const calmar = maxDD > 0 ? round(cagrPct / maxDD, 2) : null;
 
     const oosPositions = positions.filter((t) => t.split === "TEST");
-    const oosStats = sumSplit("TEST");
     // Bootstrap CI YALNIZCA OOS benzersiz pozisyonları üzerinden hesaplanır
     const bootstrapCI = this._seededBootstrapCI(oosPositions.map((t) => t.netPnl));
 
@@ -3474,6 +3473,7 @@ const BacktestEngine = {
         maxDrawdownPct:round(splitMaxDD,2)
       };
     };
+    const oosStats = sumSplit("TEST");
 
     return {
       ok: true, reliable: historicalCoverageOk, historicalCoverageOk, historicalWarnings,
