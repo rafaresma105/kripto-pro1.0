@@ -107,10 +107,22 @@ async function main() {
     await page.locator("#btRunBtn").waitFor({ timeout: 5000 });
     await page.locator("#btBars").fill("1024");
     await page.locator("#btRunBtn").click();
-    await page.waitForFunction(() => {
-      const root = document.getElementById("root");
-      return root && root.innerText.includes("TEST OOS · İşlem / PF") && root.innerText.includes("Rolling pencere");
-    }, null, { timeout: 120000 });
+    console.log("Browser backtest clicked; demo=" + await page.locator("#demoBtn").evaluate((el) => el.classList.contains("demo-on")) + "; bars=" + await page.locator("#btBars").inputValue());
+    try {
+      await page.waitForFunction(() => {
+        const root = document.getElementById("root");
+        return root && root.innerText.includes("TEST OOS · İşlem / PF") && root.innerText.includes("Rolling pencere");
+      }, null, { timeout: 120000 });
+    } catch (error) {
+      const rootText = await page.locator("#root").innerText().catch(() => "root okunamadı");
+      const wsText = await page.locator("#wsText").innerText().catch(() => "ws okunamadı");
+      const statusText = await page.locator("#statusBanner").innerText().catch(() => "status okunamadı");
+      console.error("Browser backtest diagnostic: " + JSON.stringify({
+        demo: await page.locator("#demoBtn").evaluate((el) => el.classList.contains("demo-on")).catch(() => null),
+        ws: wsText, status: statusText, pageErrors, rootTail: rootText.slice(-5000)
+      }));
+      throw error;
+    }
     assert.ok((await page.locator("#root").innerText()).includes("TEST OOS"), "Backtest TEST OOS sonuç özeti oluşturulmadı");
     console.log("Browser analysis workflows: 4-symbol scanner and rolling backtest passed.");
     await dock("alerts").click();
