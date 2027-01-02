@@ -4854,7 +4854,7 @@ init();
   var dismissed = false;
 
   function openDownload(url) {
-    var browser = cap.Plugins && cap.Plugins.Browser;
+    var browser = cap.registerPlugin ? cap.registerPlugin("Browser") : (cap.Plugins && cap.Plugins.Browser);
     if (browser && typeof browser.open === "function") {
       browser.open({ url: url, presentationStyle: "popover" }).catch(function () {
         window.open(url, "_system");
