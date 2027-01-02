@@ -57,6 +57,13 @@ async function main() {
     await page.getByText(/Takip Listesi/).waitFor({ timeout: 5000 });
     await dock("scanner").click();
     await page.locator("#runScanBtn").waitFor({ timeout: 5000 });
+    await page.locator("#runScanBtn").click();
+    await page.waitForFunction(() => {
+      const rows = document.querySelectorAll("#root table tbody tr");
+      return rows.length >= 4 && document.querySelector("#root")?.innerText.includes("BTCUSDT");
+    }, { timeout: 30000 });
+    const scanRows = await page.locator("#root table tbody tr").count();
+    assert.ok(scanRows >= 4, "DEMO tarayıcı 4 sembol sonucu üretmedi: " + scanRows);
     await dock("risk").click();
     await page.locator("#rkCalcBtn").click();
     await page.getByText("Gerçek Risk", { exact: true }).waitFor({ timeout: 5000 });
@@ -98,6 +105,13 @@ async function main() {
 
     await dock("backtest").click();
     await page.locator("#btRunBtn").waitFor({ timeout: 5000 });
+    await page.locator("#btRunBtn").click();
+    await page.waitForFunction(() => {
+      const root = document.getElementById("root");
+      return root && root.innerText.includes("TEST OOS · İşlem / PF") && root.innerText.includes("Rolling pencere");
+    }, { timeout: 60000 });
+    assert.ok((await page.locator("#root").innerText()).includes("TEST OOS"), "Backtest TEST OOS sonuç özeti oluşturulmadı");
+    console.log("Browser analysis workflows: 4-symbol scanner and rolling backtest passed.");
     await dock("alerts").click();
     await page.locator("#alAddBtn").waitFor({ timeout: 5000 });
     await page.locator("#alSym").fill("BTCUSDT");
