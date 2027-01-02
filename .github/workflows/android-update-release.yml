@@ -80,6 +80,9 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
+      - name: Name APK release asset
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/Kripto-Pro.apk
+
       - name: Publish latest APK
         uses: softprops/action-gh-release@v2
         with:
@@ -91,5 +94,5 @@ jobs:
           prerelease: true
           make_latest: false
           overwrite_files: true
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: android/app/build/outputs/apk/debug/Kripto-Pro.apk
           fail_on_unmatched_files: true
