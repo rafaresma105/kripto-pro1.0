@@ -1719,6 +1719,7 @@ const OrderBookSyncManager = {
     return {
       symbol: String(symbol || "").toUpperCase(),
       synced: false,
+      snapshotReady: false,
       lastUpdateId: null,
       bids: new Map(), // price(number) -> qty(number)
       asks: new Map(),
@@ -1753,62 +1754,95 @@ const OrderBookSyncManager = {
 
   applySnapshot(state, snapshot, nowMs = Date.now()) {
     if (!snapshot || !isNum(snapshot.lastUpdateId)) {
-      return { ...state, synced: false, gapDetected: true, reason: "Geçersiz snapshot." };
+      return { ...state, synced:false, snapshotReady:false, gapDetected:true, reason:"Geçersiz snapshot." };
     }
     const bids = new Map(), asks = new Map();
     this._applyLevels(bids, snapshot.bids);
     this._applyLevels(asks, snapshot.asks);
     let next = {
-      ...state,
-      synced: true, gapDetected: false, reason: null,
-      lastUpdateId: snapshot.lastUpdateId,
-      bids, asks, timestamp: nowMs, lastDepthReceivedAtMs: nowMs,
-      buffer: [], bufferOverflow: false
+      ...state, synced:false, snapshotReady:true, gapDetected:false,
+      reason:"Snapshot alındı; ilk sequence köprüsü bekleniyor.",
+      lastUpdateId:snapshot.lastUpdateId, bids, asks, timestamp:nowMs,
+      lastDepthReceivedAtMs:nowMs, buffer:[], bufferOverflow:false
     };
-    // Snapshot yanıtı geldiği anda state.buffer içindeki güncel olayları replay et.
     const buffered = (Array.isArray(state.buffer) ? state.buffer.slice() : [])
       .filter((evt) => evt && isNum(evt.U) && isNum(evt.u))
-      .sort((a, b) => a.U - b.U || a.u - b.u);
+      .sort((a,b) => a.U-b.U || a.u-b.u);
     let firstApplied = false;
-    for (let i = 0; i < buffered.length; i++) {
-      const evt = buffered[i], U = evt.U, u = evt.u;
-      if (u <= next.lastUpdateId) continue;
+    for (let i=0;i<buffered.length;i++) {
+      const evt=buffered[i], U=evt.U, u=evt.u;
+      if (u<=next.lastUpdateId) continue;
       if (!firstApplied) {
-        if (!(U <= next.lastUpdateId + 1 && u >= next.lastUpdateId + 1)) {
-          return { ...next, synced: false, gapDetected: true, bids: new Map(), asks: new Map(),
-            buffer: buffered.slice(i), reason: `İlk buffer sync hatası: lastUpdateId=${next.lastUpdateId}, U=${U}, u=${u}` };
+        if (!(U<=next.lastUpdateId+1 && u>=next.lastUpdateId+1)) {
+          return {
+            ...next, synced:false, snapshotReady:false, gapDetected:true,
+            bids:new Map(), asks:new Map(), buffer:buffered.slice(i),
+            reason:"İlk WS sequence köprüsü eksik: lastUpdateId="+next.lastUpdateId+", U="+U+", u="+u
+          };
         }
-        firstApplied = true;
+        firstApplied=true;
+        next={...next,synced:true,snapshotReady:false,reason:null};
       }
-      next = this.applyDepthUpdate(next, evt, nowMs);
+      next=this.applyDepthUpdate(next,evt,nowMs);
       if (!next.synced) {
-        const remaining = [...(Array.isArray(next.buffer) ? next.buffer : []), ...buffered.slice(i + 1)];
-        const unique = new Map();
-        for (const item of remaining) unique.set(`${item.U}:${item.u}`, item);
-        return { ...next, buffer: Array.from(unique.values()).sort((a, b) => a.U - b.U || a.u - b.u) };
+        const remaining=[...(Array.isArray(next.buffer)?next.buffer:[]),...buffered.slice(i+1)];
+        const unique=new Map();
+        for(const item of remaining) unique.set(item.U+":"+item.u,item);
+        return {...next,buffer:Array.from(unique.values()).sort((a,b)=>a.U-b.U || a.u-b.u)};
       }
     }
-    return { ...next, buffer: [] };
+    if (!firstApplied) {
+      return {...next,synced:false,snapshotReady:true,buffer:[],
+        reason:"Snapshot beklemede; ilk WS depth olayı lastUpdateId+1'i doğrulamalı."};
+    }
+    return {...next,synced:true,snapshotReady:false,gapDetected:false,buffer:[],reason:null};
   },
-
   applyDepthUpdate(state, update, nowMs = Date.now()) {
-    if (!state.synced || !isNum(state.lastUpdateId)) {
-      return this.bufferEvent({ ...state, reason: "Snapshot öncesi buffer'a alındı." }, update);
-    }
-    const U = update && update.U, u = update && update.u;
+    const U=update && update.U, u=update && update.u;
     if (!isNum(U) || !isNum(u)) {
-      return { ...state, synced: false, gapDetected: true, reason: "Eksik U/u sequence bilgisi." };
+      return {...state,synced:false,snapshotReady:false,gapDetected:true,reason:"Eksik U/u sequence bilgisi."};
     }
-    if (u <= state.lastUpdateId) return state; // Eski olay, yoksay
-    if (U > state.lastUpdateId + 1) {
-      return { ...state, synced: false, gapDetected: true, bids: new Map(), asks: new Map(),
-        buffer: [ ...(Array.isArray(state.buffer) ? state.buffer : []), update ],
-        reason: `Sequence gap: beklenen <= ${state.lastUpdateId + 1}, gelen U=${U}` };
+    if (!state.synced || !isNum(state.lastUpdateId)) {
+      if (state.snapshotReady && isNum(state.lastUpdateId)) {
+        if (u<=state.lastUpdateId) return state;
+        if (!(U<=state.lastUpdateId+1 && u>=state.lastUpdateId+1)) {
+          return {
+            ...state,synced:false,snapshotReady:false,gapDetected:true,
+            bids:new Map(),asks:new Map(),
+            buffer:[...(Array.isArray(state.buffer)?state.buffer:[]),update],
+            reason:"İlk WS sequence köprüsü eksik: beklenen "+(state.lastUpdateId+1)+", gelen U="+U+", u="+u
+          };
+        }
+        const ready={...state,synced:true,snapshotReady:false,reason:null};
+        return this.applyDepthUpdate(ready,update,nowMs);
+      }
+      return this.bufferEvent({...state,reason:"Snapshot öncesi veya yeniden snapshot bekleniyor."},update);
     }
-    const bids = new Map(state.bids), asks = new Map(state.asks);
-    this._applyLevels(bids, update.b);
-    this._applyLevels(asks, update.a);
-    return { ...state, lastUpdateId: u, bids, asks, timestamp: nowMs, lastDepthReceivedAtMs: nowMs, gapDetected: false, reason: null };
+    if (u<=state.lastUpdateId) return state;
+    if (U>state.lastUpdateId+1) {
+      return {...state,synced:false,snapshotReady:false,gapDetected:true,bids:new Map(),asks:new Map(),
+        buffer:[...(Array.isArray(state.buffer)?state.buffer:[]),update],
+        reason:"Sequence gap: beklenen <= "+(state.lastUpdateId+1)+", gelen U="+U};
+    }
+    const bids=new Map(state.bids),asks=new Map(state.asks);
+    this._applyLevels(bids,update.b);
+    this._applyLevels(asks,update.a);
+    return {...state,lastUpdateId:u,bids,asks,timestamp:nowMs,lastDepthReceivedAtMs:nowMs,
+      gapDetected:false,reason:null};
+  },
+  computeSnapshotMetrics(snapshot, refOrderNotional = 1000, receivedAtMs = Date.now(), nowMs = receivedAtMs) {
+    if (!snapshot || !isNum(snapshot.lastUpdateId)) {
+      return {available:false,synced:false,strictLive:true,source:"REST_ORDERBOOK_SNAPSHOT",reason:"Geçersiz REST snapshot."};
+    }
+    const state=this.createState(snapshot.symbol);
+    state.synced=true; // Tek REST snapshot atomiktir; WS sequence eşlemesi gerektirmez.
+    state.lastUpdateId=snapshot.lastUpdateId;
+    state.timestamp=receivedAtMs;
+    state.lastDepthReceivedAtMs=receivedAtMs;
+    this._applyLevels(state.bids,snapshot.bids);
+    this._applyLevels(state.asks,snapshot.asks);
+    const metrics=this.computeMetrics(state,refOrderNotional,nowMs);
+    return {...metrics,strictLive:true,source:"REST_ORDERBOOK_SNAPSHOT",snapshotUpdateId:snapshot.lastUpdateId};
   },
 
   computeMetrics(state, refOrderNotional = 1000, nowMs = Date.now()) {
@@ -4107,9 +4141,7 @@ async function fetchStrictLiquiditySnapshot(symbol) {
   ]);
   const receivedAt = MarketDataEngine.nowMs();
   if (!snapshot || !ticker || snapshot.symbol !== symbol || ticker.symbol !== symbol) return null;
-  const book = OrderBookSyncManager.applySnapshot(OrderBookSyncManager.createState(symbol), snapshot, receivedAt);
-  if (!book.synced) return null;
-  const metrics = OrderBookSyncManager.computeMetrics(book, 1000, receivedAt);
+  const metrics = OrderBookSyncManager.computeSnapshotMetrics(snapshot, 1000, receivedAt, receivedAt);
   if (!metrics.available) return null;
   const mid = (ticker.bid + ticker.ask) / 2;
   if (!(ticker.bid > 0 && ticker.ask > ticker.bid && mid > 0)) return null;
