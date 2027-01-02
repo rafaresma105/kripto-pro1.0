@@ -1952,7 +1952,7 @@ const ManualPositionManager = {
           if (!sym || !value || typeof value !== "object" ||
               !isNum(value.entryPrice) || value.entryPrice <= 0 ||
               !isNum(value.qty) || value.qty <= 0) continue;
-          open[sym] = {
+          const position = {
             symbol: sym, side: "LONG_SPOT",
             entryPrice: value.entryPrice, qty: value.qty,
             stopLoss: isNum(value.stopLoss) ? value.stopLoss : null,
@@ -1962,6 +1962,7 @@ const ManualPositionManager = {
             entryTime: isNum(value.entryTime) ? value.entryTime : Date.now(),
             updatedAt: isNum(value.updatedAt) ? value.updatedAt : Date.now()
           };
+          if (!this._validatePosition(position)) open[sym] = position;
         }
       }
       return {
@@ -4462,7 +4463,10 @@ function renderPositions() {
             <div class="form-grid">
               <div class="field"><label>Giriş fiyatı</label><input type="number" step="any" data-edit-entry value="${p.entryPrice}"/></div>
               <div class="field"><label>Miktar</label><input type="number" step="any" data-edit-qty value="${p.qty}"/></div>
-              <div class="field"><label>Çıkış fiyatı</label><input type="number" step="any" data-exit-price value="${p.symbol === STATE.symbol && isNum(STATE.livePrice) ? STATE.livePrice : p.entryPrice}"/></div>
+              <div class="field"><label>Stop Loss</label><input type="number" step="any" data-edit-sl value="${isNum(p.stopLoss) ? p.stopLoss : ""}"/></div>
+              <div class="field"><label>TP1</label><input type="number" step="any" data-edit-tp1 value="${isNum(p.tp1) ? p.tp1 : ""}"/></div>
+              <div class="field"><label>TP2</label><input type="number" step="any" data-edit-tp2 value="${isNum(p.tp2) ? p.tp2 : ""}"/></div>
+              <div class="field"><label>Gerçekleşen satış fiyatı</label><input type="number" step="any" min="0" data-exit-price placeholder="Gerçekleşen fiyat"/></div>
               <div class="field"><label>Kısmi satış miktarı</label><input type="number" step="any" data-reduce-qty/></div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
@@ -4504,7 +4508,12 @@ function wirePositionUi() {
     const symbol = card.getAttribute("data-position-card");
     const val = (selector) => card.querySelector(selector) ? Number(card.querySelector(selector).value) : null;
     card.querySelector("[data-save-position]").onclick = () => {
-      const result = ManualPositionManager.edit(symbol, { entryPrice: val("[data-edit-entry]"), qty: val("[data-edit-qty]") });
+      const result = ManualPositionManager.edit(symbol, {
+        entryPrice: val("[data-edit-entry]"), qty: val("[data-edit-qty]"),
+        stopLoss: val("[data-edit-sl]") || null,
+        tp1: val("[data-edit-tp1]") || null,
+        tp2: val("[data-edit-tp2]") || null
+      });
       if (!result.ok) alert(result.error); else refreshManualPositionState();
     };
     card.querySelector("[data-reduce-position]").onclick = () => {
@@ -4516,7 +4525,8 @@ function wirePositionUi() {
       if (!result.ok) alert(result.error); else refreshManualPositionState();
     };
     card.querySelector("[data-remove-position]").onclick = () => {
-      ManualPositionManager.remove(symbol); refreshManualPositionState();
+      const result = ManualPositionManager.remove(symbol);
+      if (!result.ok) alert(result.error); else refreshManualPositionState();
     };
   });
 }
