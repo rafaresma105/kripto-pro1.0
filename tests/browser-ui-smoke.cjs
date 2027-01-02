@@ -90,6 +90,9 @@ async function main() {
     await card.locator("[data-close-position]").click();
     await page.locator(cardSelector).waitFor({ state: "detached", timeout: 5000 });
     assert.ok((await page.locator("#root").innerText()).includes("Kapanan / azaltılan pozisyon geçmişi (2)"), "Kısmi satış ve kapatma geçmişi eksik");
+    const historyText = await page.locator("#root").innerText();
+    assert.ok(historyText.includes("PARTIAL_REDUCE"), "Kısmi azaltma geçmişi etiketi eksik");
+    assert.ok(historyText.includes("CLOSE"), "Tam kapatma geçmişi etiketi eksik");
     assert.ok((await page.locator("#root").innerText()).includes("Binance'e emir gönderilmez"), "Yerel manuel kayıt uyarısı eksik");
     console.log("Manual position UI: add, edit, partial reduce, close and local history passed.");
 
