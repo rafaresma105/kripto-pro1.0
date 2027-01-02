@@ -3573,15 +3573,15 @@ const SelfTestEngine = {
       return "engellendi";
     });
     test(20, "2C: Backtest MTF evalStartTs öncesi 250 ısınma kontrolü", "reliable=false", () => {
-      const main = MarketDataEngine.makeDemo("ETHUSDT", "1h", 400);
+      const main = MarketDataEngine.makeDemo("ETHUSDT", "1h", 620);
       const short1d = MarketDataEngine.makeDemo("ETHUSDT", "1d", 30);
-      const bt = BacktestEngine.run({ symbol: "ETHUSDT", tf: "1h", rawCandles: main, mtfByTf: { "15m": main, "1h": main, "4h": main, "1d": short1d }, nowMs: main[399].closeTime + 1000, isDemo: true });
+      const bt = BacktestEngine.run({ symbol: "ETHUSDT", tf: "1h", rawCandles: main, mtfByTf: { "15m": main, "1h": main, "4h": main, "1d": short1d }, nowMs: main[619].closeTime + 1000, isDemo: true });
       if (bt.reliable !== false || !bt.historicalWarnings.some((w) => w.includes("ısınma"))) throw new Error("ısınma hatası kaçtı!");
       return "reliable=false (ısınma yetersiz)";
     });
-    test(21, "V10.3: Backtest event-time equity curve (warmup=270)", "equityPoints=100", () => {
-      const main = MarketDataEngine.makeDemo("BTCUSDT", "1h", 370);
-      const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: main, nowMs: main[369].closeTime + 1000, isDemo: true });
+    test(21, "V10.4: Backtest event-time equity curve (warmup=520)", "equityPoints=100", () => {
+      const main = MarketDataEngine.makeDemo("BTCUSDT", "1h", 620);
+      const bt = BacktestEngine.run({ symbol: "BTCUSDT", tf: "1h", rawCandles: main, nowMs: main[619].closeTime + 1000, isDemo: true });
       if (!bt.ok || bt.equityCurve.length !== 100) throw new Error(bt.equityCurve.length);
       return `equityPoints=${bt.equityCurve.length}`;
     });
@@ -3855,7 +3855,7 @@ const SelfTestEngine = {
       return "eşleşti";
     });
     test(219, "V10.4: Backtest OOS istatistiklerini ayrı raporlar", "TEST split metrikleri mevcut", () => {
-      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",350);
+      const b=MarketDataEngine.makeDemo("BTCUSDT","1h",620);
       const r=BacktestEngine.run({symbol:"BTCUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
       if(!r.ok || !r.splits.test || !("profitFactor" in r.splits.test) ||
          !("expectancy" in r.splits.test) || !isNum(r.splits.test.maxDrawdownPct) ||
@@ -3864,7 +3864,7 @@ const SelfTestEngine = {
       return "TEST split metrikleri ayrık";
     });
     test(220, "V10.4: Altcoin Backtest BTC 4H yoksa güvenilir sayılmaz", "reliable=false", () => {
-      const b=MarketDataEngine.makeDemo("ETHUSDT","1h",350);
+      const b=MarketDataEngine.makeDemo("ETHUSDT","1h",620);
       const r=BacktestEngine.run({symbol:"ETHUSDT",tf:"1h",rawCandles:b,nowMs:b[349].closeTime+1000,isDemo:true});
       if(r.reliable || !r.historicalWarnings.some((w)=>w.includes("BTC 4H"))) throw new Error("BTC 4H eksikliği gizlendi");
       return "BTC 4H eksikliği engellendi";
